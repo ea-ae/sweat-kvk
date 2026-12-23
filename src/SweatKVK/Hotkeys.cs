@@ -105,6 +105,8 @@ sealed class KeyBox : Control
     protected override void OnPaint(PaintEventArgs e) => Draw.Field(e.Graphics, ClientRectangle,
         _waiting ? "Press a key..." : _key?.ToString() ?? "Not set", Font, this, false, _hot || _waiting || Focused, _key != null || _waiting);
 
+    public void ShowKey(Hotkey? key) { _key = key; Invalidate(); }
+
     void Wait(bool on)
     {
         _waiting = on;
@@ -127,8 +129,12 @@ sealed class KeyBox : Control
         if (key.Key is Keys.ControlKey or Keys.ShiftKey or Keys.Menu) return true; // more to come
         if (pressed == Keys.Escape) { Wait(false); _say(""); }
         else if (pressed is Keys.Back or Keys.Delete) Clear();
-        else if ((key.Problem ?? _set(key)) is { } problem) _say(problem);
-        else { _key = key; Wait(false); _say(""); }
+        else
+        {
+            _say(""); // before setting it, which may have something to say itself
+            if ((key.Problem ?? _set(key)) is { } problem) _say(problem);
+            else { _key = key; Wait(false); }
+        }
         return true;
     }
 

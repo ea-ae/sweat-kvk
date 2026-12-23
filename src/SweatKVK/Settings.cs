@@ -55,9 +55,20 @@ public class Settings
         foreach (var profile in Profiles) profile.Key = before.Find(profile.Name)?.Key;
     }
 
-    /// <summary>What a keybind is already used for, or null. Leaves out one profile, or the alerts if that is null.</summary>
-    public string? UserOf(Hotkey key, Profile? except) =>
-        except != null && Hotkey.Parse(AlertsKey) == key ? "Toggle alerts" : Profiles.FirstOrDefault(p => p != except && Hotkey.Parse(p.Key) == key)?.Name;
+    /// <summary>Gives a keybind to a profile, or to the alerts if that is null, and takes it from whatever had it.</summary>
+    /// <returns>What it was taken from, or null.</returns>
+    public string? Bind(Hotkey? key, Profile? profile)
+    {
+        string? taken = null;
+        if (key != null)
+        {
+            if (profile != null && Hotkey.Parse(AlertsKey) == key) (AlertsKey, taken) = (null, "Toggle alerts");
+            foreach (var other in Profiles.Where(p => p != profile && Hotkey.Parse(p.Key) == key)) (other.Key, taken) = (null, other.Name);
+        }
+        if (profile == null) AlertsKey = key?.ToString();
+        else profile.Key = key?.ToString();
+        return taken;
+    }
 
     public Profile AddCopy(Profile source, string name)
     {

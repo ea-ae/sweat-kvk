@@ -446,12 +446,17 @@ public class SettingsTests
         var copy = settings.AddCopy(settings.Default, "B");
         Assert.Null(copy.Key); // two can't share one
 
+        // A key moves to whatever it was given last.
         Hotkey first = Hotkey.Parse("Ctrl+F1")!.Value, second = Hotkey.Parse("Ctrl+F2")!.Value;
-        Assert.Equal("Toggle alerts", settings.UserOf(first, copy));
-        Assert.Null(settings.UserOf(first, null));
-        Assert.Equal("Default", settings.UserOf(second, copy));
-        Assert.Equal("Default", settings.UserOf(second, null));
-        Assert.Null(settings.UserOf(second, settings.Default));
+        Assert.Equal("Default", settings.Bind(second, copy));
+        Assert.Equal((null, "Ctrl+F2"), (settings.Default.Key, copy.Key));
+        Assert.Equal("Toggle alerts", settings.Bind(first, copy));
+        Assert.Equal((null, "Ctrl+F1"), (settings.AlertsKey, copy.Key));
+        Assert.Equal("B", settings.Bind(first, null));
+        Assert.Equal(("Ctrl+F1", null), (settings.AlertsKey, copy.Key));
+        Assert.Null(settings.Bind(first, null)); // the same again
+        Assert.Null(settings.Bind(null, null));
+        Assert.Null(settings.AlertsKey);
     }
 
     [Fact]

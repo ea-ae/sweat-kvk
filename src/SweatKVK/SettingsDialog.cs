@@ -39,23 +39,22 @@ sealed class SettingsDialog : SectionDialog
 
         Page("Keybinds");
         var note = Theme.Label("", Theme.Orange);
-        Control Bind(string name, string? now, Profile? profile, Action<string?> set)
+        var boxes = new List<(KeyBox Box, Func<string?> Key)>();
+        Control Bind(string name, Profile? profile, Func<string?> now)
         {
             var label = Theme.Label(name);
             (label.AutoSize, label.AutoEllipsis, label.Size, label.TextAlign) = (false, true, new Size(230, 26), ContentAlignment.MiddleLeft);
             // Gives a reason not to take the key, or null after taking it.
             string? Take(Hotkey? key)
             {
-                if (key is { } wanted)
-                {
-                    if (current().UserOf(wanted, profile) is { } user) return $"Already used by: {user}";
-                    if (!Hotkeys.IsFree(Handle, wanted)) return "Used by another program";
-                }
-                set(key?.ToString());
+                if (key is { } wanted && !Hotkeys.IsFree(Handle, wanted)) return "Used by another program";
+                if (current().Bind(key, profile) is { } taken) note.Text = $"Removed from: {taken}";
+                foreach (var (other, itsKey) in boxes) other.ShowKey(Hotkey.Parse(itsKey()));
                 return null;
             }
-            var box = new KeyBox(Hotkey.Parse(now), Take, text => note.Text = text)
+            var box = new KeyBox(Hotkey.Parse(now()), Take, text => note.Text = text)
                 { Size = new Size(150, 30), Margin = new Padding(0, 3, 8, 3), Anchor = AnchorStyles.Left, AccessibleName = name };
+            boxes.Add((box, now));
             return Line(label, box, Theme.Button("Clear", box.Clear));
         }
         var keys = new FlowLayoutPanel
@@ -66,9 +65,10 @@ sealed class SettingsDialog : SectionDialog
         DropList.DarkScrollBar(keys);
         ShowKeys = () =>
         {
+            boxes.Clear();
             foreach (var old in keys.Controls.Cast<Control>().ToList()) old.Dispose();
-            var rows = current().Profiles.Select(p => Bind("Profile: " + p.Name, p.Key, p, key => p.Key = key))
-                .Prepend(Bind("Toggle alerts", current().AlertsKey, null, key => current().AlertsKey = key)).ToArray();
+            var rows = current().Profiles.Select(p => Bind("Profile: " + p.Name, p, () => p.Key))
+                .Prepend(Bind("Toggle alerts", null, () => current().AlertsKey)).ToArray();
             if (IsHandleCreated) foreach (var row in rows) row.Scale(new SizeF(DeviceDpi / 96f, DeviceDpi / 96f)); // the window has done so with the others
             keys.Controls.AddRange(rows);
         };
