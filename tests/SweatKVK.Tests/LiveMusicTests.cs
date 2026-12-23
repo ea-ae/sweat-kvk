@@ -81,4 +81,51 @@ public class LiveMusicTests
         Assert.Equal("Toggle music", settings.Bind(key, settings.Default));
         Assert.Null(settings.MusicKey);
     }
+
+    static string Zip(params (string Name, string Text)[] files)
+    {
+        var path = Path.Combine(Directory.CreateTempSubdirectory().FullName, "song.zip");
+        using var zip = System.IO.Compression.ZipFile.Open(path, System.IO.Compression.ZipArchiveMode.Create);
+        foreach (var (name, text) in files)
+        {
+            using var writer = new StreamWriter(zip.CreateEntry(name).Open());
+            writer.Write(text);
+        }
+        return path;
+    }
+
+    [Fact]
+    public void A_zip_that_is_no_song_is_refused()
+    {
+        Assert.Contains("preset.json", Assert.Throws<InvalidDataException>(() => SongArchive.Check(Zip(("readme.txt", "hello")))).Message);
+        Assert.Throws<InvalidDataException>(() => SongArchive.Check(Zip(("preset.json", "{ \"nonsense\": 1 }"))));
+        var text = Path.Combine(Directory.CreateTempSubdirectory().FullName, "song.zip");
+        File.WriteAllText(text, "not a zip at all");
+        Assert.Throws<InvalidDataException>(() => SongArchive.Check(text));
+    }
+
+    [Theory]
+    [InlineData("{}", true)]
+    [InlineData("{ \"cuts\": [[1, 2, 1, 2, 0]], \"hits\": [[1, 1, 1]], \"parts\": [[1, 1]] }", true)]
+    [InlineData("{ \"cuts\": [[1, 2]] }", false)]
+    [InlineData("{ \"cuts\": null }", false)]
+    public void Cuts_have_to_be_complete(string json, bool right)
+    {
+        if (right) CutTable.Parse(json);
+        else Assert.Throws<InvalidDataException>(() => CutTable.Parse(json));
+    }
+
+    [Fact]
+    public void Without_a_tempo_change_the_song_plays_exactly()
+    {
+        var random = new Random(1);
+        var song = Enumerable.Range(0, SongPlayer.Rate * 2 * 6).Select(_ => (float)(random.NextDouble() - 0.5)).ToArray();
+        var player = new SongPlayer(song, new CutTable()) { Volume = 1 };
+        player.Do(new PlayBar(0.5, 1, new[] { 1.0, 5.0 }, new[] { 4.0 }, ""));
+        var sound = new float[SongPlayer.Rate * 2 * 4];
+        player.Mix(sound);
+        int at = (int)(SongPlayer.Rate * 2.5), from = SongPlayer.Rate * 3; // half a second in is second 1 of the song
+        Assert.Equal(song.AsSpan(from * 2, 2000).ToArray(), sound.AsSpan(at * 2, 2000).ToArray());
+        Assert.True(sound.AsSpan(SongPlayer.Rate, SongPlayer.Rate / 5).ToArray().Max(Math.Abs) < 0.05); // it comes in softly
+    }
 }

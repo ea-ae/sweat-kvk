@@ -37,7 +37,7 @@ public class MainForm : Form
     bool _guessed;          // it is only the last finished run's scenario
     double? _best;
     Music.LiveMusic? _music; // only while it is on
-    bool _musicLoading;
+    Task<string?> _musicChange = Task.FromResult<string?>(null);
     bool _finding;          // the best is still being looked up
     Task _refresh = Task.CompletedTask;
     bool _reload = true;    // look at the game's files again
@@ -138,6 +138,7 @@ public class MainForm : Form
         LeaveOnClick(this);
 
         Shown += async (_, _) => await WatchAsync(_stop.Token);
+        Shown += async (_, _) => { if (_settings.MusicOn && await MusicChangedAsync() is { } problem) ShowStatus(Theme.Red, "Music: " + problem); };
         // Going back to the game: a half-typed number counts, and the volume is saved.
         Deactivate += (_, _) => { _table.EndEdit(); Save(); };
         FormClosing += (_, _) => { _table.EndEdit(); _stop.Cancel(); Save(); };
@@ -312,35 +313,45 @@ public class MainForm : Form
 
     /// <summary>Claims the keybinds while the game is in front and gives them back otherwise.</summary>
     void ClaimKeys(bool playing) => _hotkeys.Claim(Handle, playing
-        ? _settings.Profiles.Select(p => p.Key).Prepend(Music.LiveMusic.Available ? _settings.MusicKey : null).Prepend(_settings.AlertsKey).Select(Hotkey.Parse).ToList() : Array.Empty<Hotkey?>());
+        ? _settings.Profiles.Select(p => p.Key).Prepend(_settings.MusicKey).Prepend(_settings.AlertsKey).Select(Hotkey.Parse).ToList() : Array.Empty<Hotkey?>());
 
     async Task ToggleMusicAsync()
     {
-        if (_musicLoading) return;
-        if (_music != null)
-        {
-            StopMusic();
-            Say("Music off");
-            return;
-        }
-        _musicLoading = true;
-        try
-        {
-            var music = await Task.Run(Music.LiveMusic.Open);
-            if (_stop.IsCancellationRequested) { music.Dispose(); return; }
-            music.Volume = _volume.Value / 100.0;
-            _music = music;
-            _reload = true; // it needs to know more about the scenario
-            Say("Music on");
-        }
-        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or System.Text.Json.JsonException)
-        {
-            Say("Music failed");
-            ShowStatus(Theme.Red, "Music: " + e.Message);
-        }
-        finally { _musicLoading = false; }
+        _settings.MusicOn = !_settings.MusicOn;
+        Say(await MusicChangedAsync() != null ? "Music failed" : _settings.MusicOn ? "Music on" : "Music off");
     }
 
+    /// <summary>Plays what the settings say from now on.</summary>
+    /// <returns>What went wrong, or null.</returns>
+    Task<string?> MusicChangedAsync()
+    {
+        var before = _musicChange;
+        return _musicChange = Change();
+
+        async Task<string?> Change()
+        {
+            await before; // one after the other
+            string? problem = null;
+            var wanted = _settings.MusicOn ? _settings.Song : null;
+            if (_settings.MusicOn && wanted == null) problem = "Add a song first";
+            StopMusic();
+            if (wanted != null)
+            {
+                try
+                {
+                    var music = await Task.Run(() => Music.LiveMusic.Open(wanted));
+                    if (_stop.IsCancellationRequested) { music.Dispose(); return null; }
+                    music.Volume = _volume.Value / 100.0;
+                    _music = music;
+                    _reload = true; // it needs to know more about the scenario
+                }
+                catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException) { problem = e.Message; }
+            }
+            if (problem != null) _settings.MusicOn = false;
+            Save();
+            return problem;
+        }
+    }
     void StopMusic()
     {
         _music?.Dispose();
@@ -360,7 +371,7 @@ public class MainForm : Form
     void OpenSettings()
     {
         using var dialog = new SettingsDialog(() => (_statsFolder == null ? null : Path.GetDirectoryName(_statsFolder), _settings.GameFolder != null),
-            ChooseFolder, () => { _settings.GameFolder = null; Save(); FindStats(); ShowScenario(); }, ExportAll, ImportAll, () => _settings);
+            ChooseFolder, () => { _settings.GameFolder = null; Save(); FindStats(); ShowScenario(); }, ExportAll, ImportAll, () => _settings, MusicChangedAsync);
         _front = dialog;
         try { dialog.ShowDialog(this); }
         finally { _front = this; }
@@ -393,7 +404,7 @@ public class MainForm : Form
     void Use(Settings imported)
     {
         // These belong to this PC.
-        imported.GameFolder = _settings.GameFolder;
+        (imported.GameFolder, imported.MusicOn, imported.Song) = (_settings.GameFolder, _settings.MusicOn, _settings.Song);
         imported.KeepKeys(_settings);
         _settings = imported;
         _tabs.Tag = null; // the tabs belong to the old profiles
@@ -456,7 +467,12 @@ public class MainForm : Form
             // Show the profile now in use, unless the user is busy in this window.
             if (_playing != before && (before == null || ActiveForm == null)) ShowProfile(_settings.ProfileFor(_playing));
             else ShowScenario();
-            if (!_finding) return;
+            if (_playing != before && _music != null) _music.Playing = null;
+            if (!_finding)
+            {
+                if (_music != null) _music.Playing = new(_playing, null, null, Array.Empty<Music.PastRun>());
+                return;
+            }
 
             // Can take seconds the first time with thousands of runs.
             var playing = _playing!;

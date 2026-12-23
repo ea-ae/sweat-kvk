@@ -34,6 +34,11 @@ Settings save by themselves and stay when you update. The gear at the top has ex
 
 It just reads the session stats on your screen and KovaaK's own saved files. It doesn't touch the game.
 
+## Dynamic music
+
+Settings > Music can play a song that follows how your run is going. A song is a zip with the audio and the places to cut it
+at. None are included.
+
 ## Building
 
 `dotnet publish src/SweatKVK -p:PublishProfile=standalone` with .NET SDK 11.0.101.

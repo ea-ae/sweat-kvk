@@ -34,6 +34,10 @@ public class Settings
     /// <summary>The same for dynamic music.</summary>
     public string? MusicKey { get; set; }
 
+    public bool MusicOn { get; set; }
+    /// <summary>The song for dynamic music, as named in <see cref="Music.SongArchive"/>, or null for none.</summary>
+    public string? Song { get; set; }
+
     [JsonIgnore] public Profile Default => Profiles[0];
 
     public Profile ProfileFor(string? scenario) =>

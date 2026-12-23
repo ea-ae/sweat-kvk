@@ -11,9 +11,9 @@ public sealed class Follower : IMusic
     const double Foresight = 30;      // seconds after which things matter about a third as much
     const int Apart = 6;              // beats between two cuts
     const double PerCut = 0.15, PerPoint = 0.03, Stuck = 0.12, Again = 1.5, AgainFor = 40; // in seconds of being off by 100
-    const double Limit = 0.03, ReadyIn = 45; // how much longer or shorter a beat may get, and from how many seconds before the end on
+    const double Limit = 0.03, ForHit = 0.015, ReadyIn = 45; // how much longer or shorter a beat may get, and from how many seconds before the end on
     const double TooLong = 1, Check = 8;     // what a beat costs from which no ending can be reached in time, and how often that is checked, in seconds
-    const double Late = 0.3, Near = 0.05;    // how long a hit waits to hear how to end, and how early it may be
+    const double Late = 0.3, Near = 0.12;    // how long a hit waits to hear how to end, and how early it may be
 
     const string LastHit = "last hit", BigEnding = "new best", RestartHit = "restart hit";
 
@@ -202,7 +202,7 @@ public sealed class Follower : IMusic
                 if (Math.Abs(stretch - 1) <= Limit)
                 {
                     // The hit of the big peak is the best one there is.
-                    double off = beat == _preset.Song.BeatAt(_song.Hit) ? -1 : Math.Abs(stretch - 1);
+                    double off = beat == _preset.Song.BeatAt(_song.Hit) && Math.Abs(stretch - 1) <= ForHit ? -1 : Math.Abs(stretch - 1);
                     if (best == null || off < best.Value.Off) best = (off, stretch);
                 }
                 else if (stretch < 1) return best?.Stretch ?? 1 - Limit; // as little late as possible
@@ -212,7 +212,7 @@ public sealed class Follower : IMusic
             time += _lengths[beat++];
             since = Math.Min(Apart, since + 1);
         }
-        return best?.Stretch ?? 1;
+        return best?.Stretch is { } change && Math.Abs(change - 1) * left > Near * 0.8 ? change : 1; // nobody hears so small a difference
     }
 
     /// <summary>The next cut if nothing changes, and in how many seconds it comes.</summary>

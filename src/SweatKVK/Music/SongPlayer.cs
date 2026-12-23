@@ -14,7 +14,13 @@ public sealed class CutTable
     /// <summary>The ends of clips as in the preset, and the exact places for them.</summary>
     public double[][] Parts { get; set; } = Array.Empty<double[]>();
 
-    public static CutTable Load(string file) => JsonSerializer.Deserialize<CutTable>(File.ReadAllText(file), new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+    /// <exception cref="InvalidDataException">Something is missing in it.</exception>
+    public static CutTable Parse(string json)
+    {
+        var table = JsonSerializer.Deserialize<CutTable>(json, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        bool Right(double[][]? rows, int length) => rows != null && rows.All(r => r?.Length == length && r.All(double.IsFinite));
+        return table != null && Right(table.Cuts, 5) && Right(table.Hits, 3) && Right(table.Parts, 2) ? table : throw new InvalidDataException("cuts.json: every cut needs 5 numbers, every hit 3 and every part 2");
+    }
 
     public (double Leave, double Land, double Gain) Find(double from, double to) =>
         Cuts.FirstOrDefault(c => Math.Abs(c[0] - from) < Same && Math.Abs(c[1] - to) < Same) is { } cut ? (cut[2], cut[3], cut[4]) : (Leave(from), Land(to), 0);
@@ -32,7 +38,7 @@ public sealed class SongPlayer : IMusicOutput
 {
     public const int Rate = 44100;
     const int Cut = Rate / 100;       // samples of the crossfade at a cut
-    const double EndFade = 1.5;       // seconds
+    const double EndFade = 1.5, StartFade = 1.5; // seconds
 
     readonly float[] _song; // both channels in turn
     readonly CutTable _cuts;
@@ -64,6 +70,7 @@ public sealed class SongPlayer : IMusicOutput
         double from = bar.Beats[0], to = bar.Beats[^1], stretch = bar.Lengths.Sum() / (to - from);
         if (_playing != null && Math.Abs(_playing.To - from) < 1e-6) { _playing.Extend(to, stretch); return; }
         double land, gain = 0;
+        int fadeIn = 0;
         long at;
         if (_playing != null)
         {
@@ -75,9 +82,10 @@ public sealed class SongPlayer : IMusicOutput
         {
             land = _cuts.Land(from);
             at = Soon((long)Math.Round(bar.At * Rate));
+            fadeIn = _voices.Count == 0 ? (int)(StartFade * Rate) : 0; // after a hit it comes in on the beat
             foreach (var voice in _voices) voice.End(at - Cut / 2, Cut); // a hit may still ring
         }
-        _playing = Add(new Voice(_song, at, land, to, stretch, -gain));
+        _playing = Add(new Voice(_song, at, land, to, stretch, -gain, fadeIn));
     }
 
     void Stop(double when)
@@ -155,26 +163,25 @@ public sealed class SongPlayer : IMusicOutput
         _voices.RemoveAll(v => v.OverAt(_mixed));
     }
 
-    /// <summary>A stretch of the song without cuts, possibly faster or slower.</summary>
+    /// <summary>A stretch of the song without cuts, possibly a little faster or slower, which changes the pitch as little.</summary>
     sealed class Voice
     {
-        const int Splice = Rate / 50, Search = Rate * 6 / 1000, Tolerance = Rate * 8 / 1000;
         const double GainFor = 3; // seconds
 
         readonly float[] _song;
         readonly long _start;
         readonly double _gain;
-        readonly List<(long At, double From, double Stretch)> _parts = new(); // the tempo from each output sample on
-        long _shift;       // from output to song samples, now
-        long _next, _spliceAt = long.MinValue; // the one it changes to, and since when
+        readonly int _fadeIn;
+        readonly List<(double At, double From, double Stretch)> _parts = new(); // from an output sample on: the sample in the song, and the tempo
+        int _part;
         long _endAt = long.MaxValue;
         int _endOver = 1;
 
-        public Voice(float[] song, long start, double from, double to, double stretch, double gain)
+        /// <param name="fadeIn">How many samples that takes, or 0 for a cut.</param>
+        public Voice(float[] song, long start, double from, double to, double stretch, double gain, int fadeIn = 0)
         {
-            (_song, _start, _gain, To) = (song, start, gain, to);
-            _parts.Add((start, from, stretch));
-            _shift = _next = (long)Math.Round(from * Rate) - start;
+            (_song, _start, _gain, To, _fadeIn) = (song, start, gain, to, fadeIn);
+            _parts.Add((start, Math.Round(from * Rate), stretch));
         }
 
         /// <summary>The beat up to which it was told to play, in seconds.</summary>
@@ -182,25 +189,22 @@ public sealed class SongPlayer : IMusicOutput
 
         public void Extend(double to, double stretch)
         {
-            if (Math.Abs(stretch - _parts[^1].Stretch) > 1e-6) _parts.Add((OutputAt(To), To, stretch));
+            if (Math.Abs(stretch - _parts[^1].Stretch) > 1e-6) _parts.Add((At(To * Rate), To * Rate, stretch));
             To = to;
         }
 
-        public long OutputAt(double song)
+        double At(double song)
         {
-            var part = _parts.LastOrDefault(p => p.From <= song + 1e-9, _parts[0]);
-            return part.At + (long)Math.Round((song - part.From) * part.Stretch * Rate);
+            var part = _parts.LastOrDefault(p => p.From <= song + 1e-4, _parts[0]);
+            return part.At + (song - part.From) * part.Stretch;
         }
 
-        double SongAt(long output)
-        {
-            var part = _parts.LastOrDefault(p => p.At <= output, _parts[0]);
-            return part.From + (output - part.At) / part.Stretch / Rate;
-        }
+        public long OutputAt(double song) => (long)Math.Round(At(song * Rate));
 
         public double BeatNear(long output, IEnumerable<double> beats)
         {
-            double song = SongAt(output), beat = beats.DefaultIfEmpty(song).MinBy(b => Math.Abs(b - song));
+            var part = _parts.LastOrDefault(p => p.At <= output, _parts[0]);
+            double song = (part.From + (output - part.At) / part.Stretch) / Rate, beat = beats.DefaultIfEmpty(song).MinBy(b => Math.Abs(b - song));
             return Math.Abs(beat - song) < 0.12 ? beat : song;
         }
 
@@ -219,52 +223,37 @@ public sealed class SongPlayer : IMusicOutput
             {
                 long at = first + i, since = at - (_start - Cut / 2);
                 if (since < 0) continue;
-                if (at >= _endAt + _endOver && _endAt != long.MaxValue) break;
+                if (OverAt(at)) break;
                 double volume = since < Cut ? Math.Sin(Math.PI / 2 * since / Cut) : 1;
+                if (since < _fadeIn) volume = Math.Pow((double)since / _fadeIn, 2);
                 if (at > _endAt) volume *= Math.Cos(Math.PI / 2 * (at - _endAt) / _endOver);
                 double age = (at - _start) / (double)Rate;
                 if (_gain != 0 && age < GainFor) volume *= Math.Pow(10, _gain * (1 - Math.Max(0, age) / GainFor) / 20);
 
-                if (_spliceAt == long.MinValue && (at & 63) == 0 && at > _start) Follow(at);
-                double other = 0;
-                if (_spliceAt != long.MinValue && (other = (double)(at - _spliceAt) / Splice) >= 1) (_shift, _spliceAt, other) = (_next, long.MinValue, 0);
-                for (int side = 0; side < 2; side++)
-                {
-                    double sound = Sample(at + _shift, side);
-                    if (other > 0) sound += (Sample(at + _next, side) - sound) * other;
-                    to[2 * i + side] += (float)(sound * volume);
-                }
+                while (_part + 1 < _parts.Count && _parts[_part + 1].At <= at) _part++;
+                var (partAt, from, stretch) = _parts[_part];
+                double song = from + (at - partAt) / stretch;
+                long whole = (long)Math.Floor(song);
+                double rest = song - whole;
+                for (int side = 0; side < 2; side++) to[2 * i + side] += (float)((rest < 1e-6 ? Sample(whole, side) : Between(whole, rest, side)) * volume);
             }
+        }
+
+        /// <summary>A smooth curve through the four samples around a place.</summary>
+        double Between(long at, double x, int side)
+        {
+            double a = Sample(at - 1, side), b = Sample(at, side), c = Sample(at + 1, side), d = Sample(at + 2, side);
+            return b + 0.5 * x * (c - a + x * (2 * a - 5 * b + 4 * c - d + x * (3 * (b - c) + d - a)));
         }
 
         float Sample(long at, int side) => at >= 0 && 2 * at + side < _song.Length ? _song[2 * at + side] : 0;
-
-        /// <summary>At another tempo, skips or repeats a few milliseconds now and then, where the sound is alike. The pitch stays.</summary>
-        void Follow(long at)
-        {
-            long wanted = (long)Math.Round(SongAt(at) * Rate) - at;
-            if (Math.Abs(wanted - _shift) <= Tolerance) return;
-            double best = double.MinValue;
-            for (long shift = wanted - Search; shift <= wanted + Search; shift += 2)
-            {
-                double product = 0, power = 1e-9;
-                for (int i = 0; i < Splice; i += 4)
-                {
-                    float a = Sample(at + _shift + i, 0) + Sample(at + _shift + i, 1), b = Sample(at + shift + i, 0) + Sample(at + shift + i, 1);
-                    product += a * b;
-                    power += b * b;
-                }
-                if (product / Math.Sqrt(power) is var alike && alike > best) (best, _next) = (alike, shift);
-            }
-            _spliceAt = at;
-        }
     }
-
     /// <summary>Reads a stereo wav of 44.1 kHz, as whole numbers of 16 bits or as floats.</summary>
-    public static float[] ReadWav(string file)
+    /// <exception cref="InvalidDataException">Says what is wrong.</exception>
+    public static float[] ReadWav(Stream file)
     {
-        using var reader = new BinaryReader(File.OpenRead(file));
-        if (new string(reader.ReadChars(4)) != "RIFF") throw new InvalidDataException($"{file} is no wav file");
+        using var reader = new BinaryReader(file);
+        if (new string(reader.ReadChars(4)) != "RIFF") throw new InvalidDataException("song.wav is no wav file");
         reader.ReadInt32();
         reader.ReadChars(4);
         int bits = 0;
@@ -276,7 +265,7 @@ public sealed class SongPlayer : IMusicOutput
             {
                 var format = reader.ReadBytes((int)size);
                 bits = BitConverter.ToInt16(format, 14);
-                if (BitConverter.ToInt16(format, 2) != 2 || BitConverter.ToInt32(format, 4) != Rate || bits is not (16 or 32)) throw new InvalidDataException($"{file} has to be stereo, 44.1 kHz, 16 or 32 bits");
+                if (BitConverter.ToInt16(format, 2) != 2 || BitConverter.ToInt32(format, 4) != Rate || bits is not (16 or 32)) throw new InvalidDataException("song.wav has to be stereo, 44.1 kHz, 16 or 32 bits");
             }
             else if (name == "data")
             {
@@ -294,7 +283,7 @@ public sealed class SongPlayer : IMusicOutput
             }
             else reader.BaseStream.Position += size + size % 2;
         }
-        throw new InvalidDataException($"{file} has no sound in it");
+        throw new InvalidDataException("song.wav has no sound in it");
     }
 
     public static void WriteWav(string file, IReadOnlyList<float> sound)

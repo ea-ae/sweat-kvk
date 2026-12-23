@@ -11,7 +11,7 @@ sealed class SettingsDialog : SectionDialog
     /// <param name="gameFolder">Where the game was found, or null, and whether the user picked that folder.</param>
     /// <param name="export">Returns whether it was done, rather than cancelled.</param>
     public SettingsDialog(Func<(string? Path, bool Picked)> gameFolder, Action choose, Action findAutomatically, Func<bool> export, Func<bool> import,
-        Func<Settings> current)
+        Func<Settings> current, Func<Task<string?>> musicChanged)
         : base("Settings", TextWidth)
     {
         Action ShowKeys = null!; // the profiles are others after an import
@@ -35,7 +35,10 @@ sealed class SettingsDialog : SectionDialog
         var done = Theme.Label("", Theme.Green);
         Section("Backup", "Rules, profiles, volume and custom sounds in one file.",
             Line(Theme.Button("Export...", () => { if (export()) done.Text = "Exported"; }),
-                Theme.Button("Import...", () => { if (import()) { done.Text = "Imported"; ShowKeys(); } }), done));
+                Theme.Button("Import...", () => { if (import()) { done.Text = "Imported"; ShowKeys(); MusicShown(); } }), done));
+
+        Page("Music");
+        MusicPage(current, musicChanged);
 
         Page("Keybinds");
         var note = Theme.Label("", Theme.Orange);
@@ -68,7 +71,7 @@ sealed class SettingsDialog : SectionDialog
             boxes.Clear();
             foreach (var old in keys.Controls.Cast<Control>().ToList()) old.Dispose();
             var rows = new List<Control> { Bind("Toggle alerts", null, () => current().AlertsKey) };
-            if (Music.LiveMusic.Available) rows.Add(Bind("Toggle music", null, () => current().MusicKey, true));
+            rows.Add(Bind("Toggle music", null, () => current().MusicKey, true));
             rows.AddRange(current().Profiles.Select(p => Bind("Profile: " + p.Name, p, () => p.Key)));
             if (IsHandleCreated) foreach (var row in rows) row.Scale(new SizeF(DeviceDpi / 96f, DeviceDpi / 96f)); // the window has done so with the others
             keys.Controls.AddRange(rows.ToArray());
@@ -83,6 +86,90 @@ sealed class SettingsDialog : SectionDialog
 
         AddClose();
     }
+
+    /// <param name="changed">Applies the settings, and gives a problem or null.</param>
+    void MusicPage(Func<Settings> current, Func<Task<string?>> changed)
+    {
+        var on = new Toggle { Text = "On", AutoSize = true, Checked = current().MusicOn };
+        var note = Theme.Label("", Theme.Orange);
+        (note.AutoSize, note.AutoEllipsis, note.Size, note.Margin) = (false, true, new Size(TextWidth, 22), new Padding(0, 4, 0, 4));
+        var songs = new ListBox
+        {
+            Size = new Size(TextWidth, 104), IntegralHeight = false, BorderStyle = BorderStyle.None, BackColor = Theme.Field, ForeColor = Theme.Text,
+            Margin = new Padding(0, 2, 0, 6), AccessibleName = "Songs", DrawMode = DrawMode.OwnerDrawFixed, ItemHeight = 26,
+        };
+        DropList.DarkScrollBar(songs);
+        songs.HandleCreated += (_, _) => songs.ItemHeight = LogicalToDeviceUnits(26);
+        songs.DrawItem += (_, e) =>
+        {
+            if (e.Index < 0) return;
+            bool picked = e.State.HasFlag(DrawItemState.Selected);
+            using var back = new SolidBrush(picked ? Theme.Selected : Theme.Field);
+            e.Graphics.FillRectangle(back, e.Bounds);
+            TextRenderer.DrawText(e.Graphics, (string)songs.Items[e.Index], songs.Font, Rectangle.Inflate(e.Bounds, -LogicalToDeviceUnits(8), 0), picked ? Theme.Accent : Theme.Text,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        };
+        Button remove = null!;
+        bool showing = false;
+        void ShowNow()
+        {
+            showing = true;
+            songs.Items.Clear();
+            songs.Items.AddRange(Music.SongArchive.Names().ToArray<object>());
+            songs.SelectedItem = current().Song;
+            on.Checked = current().MusicOn;
+            remove.Enabled = songs.SelectedItem != null;
+            showing = false;
+        }
+        async void Apply()
+        {
+            note.Text = "";
+            var problem = await changed();
+            if (IsDisposed) return;
+            note.Text = problem ?? "";
+            ShowNow();
+        }
+        async void Add()
+        {
+            using var dialog = new OpenFileDialog { Filter = "Song|*.zip" };
+            if (dialog.ShowDialog(this) != DialogResult.OK) return;
+            note.Text = "";
+            try
+            {
+                var name = await Task.Run(() => Music.SongArchive.Check(dialog.FileName));
+                if (IsDisposed) return;
+                if (Music.SongArchive.Names().Contains(name, StringComparer.OrdinalIgnoreCase)
+                    && MessageBox.Show(this, $"Replace \"{name}\"?", Text, MessageBoxButtons.OKCancel) != DialogResult.OK) return;
+                await Task.Run(() => Music.SongArchive.Add(dialog.FileName, name));
+                current().Song = name;
+            }
+            catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException)
+            {
+                if (!IsDisposed) note.Text = "Couldn't add it: " + e.Message;
+                return;
+            }
+            if (!IsDisposed) Apply();
+        }
+        void Remove()
+        {
+            if (songs.SelectedItem is not string name || MessageBox.Show(this, $"Remove \"{name}\"?", Text, MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK) return;
+            try { Music.SongArchive.Remove(name); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { note.Text = "Couldn't remove it: " + e.Message; return; }
+            current().Song = Music.SongArchive.Names().FirstOrDefault();
+            if (current().Song == null) current().MusicOn = false;
+            Apply();
+        }
+        remove = Theme.Button("Remove", Remove);
+        songs.SelectedIndexChanged += (_, _) => { if (!showing && songs.SelectedItem is string name && name != current().Song) { current().Song = name; Apply(); } };
+        on.CheckedChanged += (_, _) => { if (!showing) { current().MusicOn = on.Checked; Apply(); } };
+        Section("Dynamic music", "A song that follows how your run is going.", on);
+        Section("Songs", "Each song is one .zip file. The selected one plays.", songs, Line(Theme.Button("Add...", Add), remove), note);
+        ShowNow();
+        MusicShown = ShowNow;
+    }
+
+    /// <summary>Shows the music settings anew, after an import.</summary>
+    Action MusicShown = () => { };
 
     /// <summary>Opens a page in the browser. The app itself never goes online.</summary>
     static LinkLabel Link(string text, string page)
