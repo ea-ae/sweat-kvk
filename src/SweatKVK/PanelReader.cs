@@ -13,7 +13,7 @@ namespace SweatKVK;
 /// Values that couldn't be read are null.
 /// </summary>
 public record Reading(int SessionSeconds, int? Spm, int? Kills, int? Shots,
-    double? Accuracy = null, double? Kps = null, double? Ttk = null);
+    double? Accuracy = null, double? Kps = null, double? Ttk = null, int? Misses = null);
 
 public record OcrToken(string Text, RectangleF Box)
 {
@@ -93,9 +93,10 @@ public class PanelReader
         string Row(string name) => tokens.FirstOrDefault(t => IsLabel(t, name)) is { } label ? TextRightOf(tokens, label) : "";
         var shots = Regex.Match(Row("Accuracy"), @"^([\d,.]+)/([\d,.]+)\((\d{1,3}[.,]\d)?");
         int? hit = ParseCount(shots.Groups[1].Value), fired = ParseCount(shots.Groups[2].Value);
+        var accuracy = ParseAccuracy(hit, fired, shots.Groups[3].Value);
         return new Reading(minutes.Value * 60 + seconds.Value, spm,
-            ParseCount(Row("Count")), fired, ParseAccuracy(hit, fired, shots.Groups[3].Value),
-            ParseDecimal(Row("KPS"), 1), ParseDecimal(Row("TTK"), 3));
+            ParseCount(Row("Count")), fired, accuracy,
+            ParseDecimal(Row("KPS"), 1), ParseDecimal(Row("TTK"), 3), accuracy == null ? null : fired - hit);
     }
 
     // The panel shows accuracy twice, as "45/50" and "90.0 %". It only counts when both agree.

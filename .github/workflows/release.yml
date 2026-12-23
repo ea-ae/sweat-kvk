@@ -7,6 +7,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write      # these two are for the signed proof of where the exe came from
+  attestations: write
 
 jobs:
   release:
@@ -15,10 +17,15 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: 11.0.x
+          global-json-file: global.json # the exact version, so that anyone can build the identical exe
       # The panel tests need Windows' text recognition, which the build machines may not have. Run those locally.
       - run: dotnet test tests/SweatKVK.Tests --filter "FullyQualifiedName!~PanelReaderTests"
       - run: dotnet publish src/SweatKVK -p:PublishProfile=standalone "-p:Version=$($env:GITHUB_REF_NAME.TrimStart('v'))"
-      - run: gh release create $env:GITHUB_REF_NAME dist/SweatKVK/SweatKVK.exe --generate-notes
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: dist/SweatKVK/SweatKVK.exe
+      - run: |
+          $hash = (Get-FileHash dist/SweatKVK/SweatKVK.exe).Hash.ToLower()
+          gh release create $env:GITHUB_REF_NAME dist/SweatKVK/SweatKVK.exe --generate-notes --notes "SHA-256 of SweatKVK.exe: ``$hash``"
         env:
           GH_TOKEN: ${{ github.token }}

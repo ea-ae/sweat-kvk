@@ -18,16 +18,26 @@ The exe isn't signed, so Windows may ask before opening it: click **More info > 
 English only for now: the app finds your stats by reading the English labels on the session stats panel, using Windows'
 built-in text recognition. So KovaaK's and Windows both need to be in English.
 
-## How it works
+## Triggers
 
-- **Triggers:** each row plays a sound once per run, for example when SPM is below 85% of your best after 15 seconds.
-- **% of best:** compares with your best SPM ever in the scenario you're playing.
-- **Profiles:** different triggers for different scenarios. Pick one next to the scenario's name and it's remembered.
+Each row plays a sound when something happens in your run, for example when SPM drops below 85% of your best. You can
+watch SPM, accuracy, misses, kills per second and time to kill. The gear on a row has the rest: repeating, pitch, volume,
+or a voice that says whatever you type.
 
-Settings save by themselves and stay when you update. **Export all**, behind the gear, puts them in one file, for a backup or a friend.
+**% of best** compares with your best SPM ever in the scenario you're playing.
+
+## Profiles
+
+Every scenario uses the Default profile until you pick another one for it. Your pick is remembered.
+
+Settings save by themselves and stay when you update. The gear at the top has export and import, and optional keybinds.
 
 It just reads the session stats on your screen and KovaaK's own saved files. It doesn't touch the game.
 
 ## Building
 
-`dotnet publish src/SweatKVK -p:PublishProfile=standalone` with the .NET 11 SDK.
+`dotnet publish src/SweatKVK -p:PublishProfile=standalone` with .NET SDK 11.0.101.
+
+Releases are built by GitHub from the code you see here. Building the same version yourself gives the identical file, so
+you can compare its SHA-256 with the one on the release page. Or check GitHub's signature on it:
+`gh attestation verify SweatKVK.exe --repo ea-ae/sweat-kvk`

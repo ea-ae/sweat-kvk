@@ -210,14 +210,16 @@ sealed class Toggle : CheckBox
     }
 }
 
-/// <summary>A horizontal slider from 0 to 100.</summary>
+/// <summary>A horizontal slider.</summary>
 sealed class Slider : Control
 {
+    readonly int _from, _to, _step;
     int _value;
     public event Action? Moved;
 
-    public Slider()
+    public Slider(int from = 0, int to = 100, int step = 5)
     {
+        (_from, _to, _step, _value) = (from, to, step, from);
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.Selectable, true);
         TabStop = true;
         AccessibleRole = AccessibleRole.Slider;
@@ -231,7 +233,7 @@ sealed class Slider : Control
         get => _value;
         set
         {
-            value = Math.Clamp(value, 0, 100);
+            value = Math.Clamp(value, _from, _to);
             if (value == _value) return;
             _value = value;
             Invalidate();
@@ -244,13 +246,13 @@ sealed class Slider : Control
     protected override void OnPaint(PaintEventArgs e)
     {
         int bar = LogicalToDeviceUnits(4);
-        float x = (Width - Knob) * _value / 100f;
+        float x = (Width - Knob) * (_value - _from) / (float)(_to - _from);
         Draw.Fill(e.Graphics, new RectangleF(0, (Height - bar) / 2f, Width, bar), bar / 2f, Theme.Border);
         if (x > bar) Draw.Fill(e.Graphics, new RectangleF(0, (Height - bar) / 2f, x + Knob / 2f, bar), bar / 2f, Theme.Accent);
         Draw.Fill(e.Graphics, new RectangleF(x, (Height - Knob) / 2f, Knob, Knob), Knob / 2f, Focused ? Color.White : Theme.Text);
     }
 
-    void Follow(MouseEventArgs e) { if (e.Button == MouseButtons.Left) Value = (int)Math.Round((e.X - Knob / 2.0) * 100 / (Width - Knob)); }
+    void Follow(MouseEventArgs e) { if (e.Button == MouseButtons.Left) Value = _from + (int)Math.Round((e.X - Knob / 2.0) * (_to - _from) / (Width - Knob)); }
     protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); Focus(); Follow(e); }
     protected override void OnMouseMove(MouseEventArgs e) { base.OnMouseMove(e); Follow(e); }
     protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
@@ -259,15 +261,17 @@ sealed class Slider : Control
     protected override void OnKeyDown(KeyEventArgs e)
     {
         base.OnKeyDown(e);
-        if (e.KeyCode is Keys.Left or Keys.Down) Value -= 5;
-        if (e.KeyCode is Keys.Right or Keys.Up) Value += 5;
+        if (e.KeyCode is Keys.Left or Keys.Down) Value -= _step;
+        if (e.KeyCode is Keys.Right or Keys.Up) Value += _step;
     }
 }
+
 /// <summary>A profile's tab. The dot marks the profile in use, the underline the one shown.</summary>
 sealed class Tab : Control
 {
-    readonly bool _selected;
-    bool _hot;
+    bool _selected, _hot;
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool Selected { get => _selected; set { _selected = value; Invalidate(); } }
     public bool InUse { get; }
 
     public Tab(string name, bool selected, bool inUse)

@@ -8,7 +8,7 @@ namespace SweatKVK;
 public class Profile
 {
     public string Name { get; set; } = "Default";
-    public List<Trigger> Triggers { get; set; } = new() { new Trigger() };
+    public List<Trigger> Triggers { get; set; } = new() { new Trigger { Times = AlertSound.UsualTimes(AlertSound.Names[0]) } };
 }
 
 public class Settings
@@ -26,6 +26,10 @@ public class Settings
     /// <summary>Game folder picked by hand, or null to find it through Steam.</summary>
     public string? GameFolder { get; set; }
 
+    /// <summary>Keybinds such as "Ctrl+F9", or null for none.</summary>
+    public string? AlertsKey { get; set; }
+    public string? ProfileKey { get; set; }
+
     [JsonIgnore] public Profile Default => Profiles[0];
 
     public Profile ProfileFor(string? scenario) =>
@@ -41,6 +45,14 @@ public class Settings
     {
         if (profile == Default) ScenarioProfiles.Remove(scenario);
         else ScenarioProfiles[scenario] = profile.Name;
+    }
+
+    /// <summary>Gives a scenario the profile after the one it has, going round.</summary>
+    public Profile AssignNext(string scenario)
+    {
+        var next = Profiles[(Profiles.IndexOf(ProfileFor(scenario)) + 1) % Profiles.Count];
+        Assign(scenario, next);
+        return next;
     }
 
     public Profile AddCopy(Profile source, string name)
@@ -107,6 +119,7 @@ public class Settings
 
     /// <summary>The full path for a trigger's sound file. Built-in names come out as files that don't exist.</summary>
     public static string SoundPath(string sound) => Path.Combine(Folder, sound);
+
     /// <summary>Writes the settings and all sound files into one zip.</summary>
     public void Export(string file)
     {

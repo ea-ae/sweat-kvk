@@ -11,14 +11,15 @@ public class TriggerTable : DataGridView
         (Metric.SpmPercentOfBest, "% of best SPM", "%", false, 85),
         (Metric.Spm, "SPM", "", false, 800),
         (Metric.Accuracy, "Accuracy", "%", false, 85),
+        (Metric.Misses, "Misses", "", true, 5),
         (Metric.KillsPerSecond, "Kills per second", "", false, 1),
         (Metric.TimeToKill, "Average TTK", " s", true, 1),
     };
     static readonly string[] Sides = { "below", "above" };
-    const string WholeRun = "run end";
+    public const string WholeRun = "run end";
     const string ChooseFile = "Choose a file...";
 
-    public const int On = 0, When = 1, Is = 2, Value = 3, After = 4, Before = 5, Sound = 6, Play = 7, Delete = 8;
+    public const int On = 0, When = 1, Is = 2, Value = 3, After = 4, Before = 5, Sound = 6, Play = 7, More = 8, Gap = 9, Delete = 10;
 
     List<Trigger> _triggers = new();
     Point _hot = new(-1, -1); // column and row under the mouse
@@ -27,7 +28,11 @@ public class TriggerTable : DataGridView
     bool _showing;
 
     public event Action? Changed;
-    public event Action<string>? PlaySound;
+    public event Action<Trigger>? PlaySound;
+    /// <summary>Asks for the window with all of a trigger's settings.</summary>
+    public event Action<Trigger>? ShowMore;
+
+    readonly Font _icons = new("Segoe MDL2 Assets", 10f);
 
     public TriggerTable()
     {
@@ -49,7 +54,7 @@ public class TriggerTable : DataGridView
         DefaultCellStyle = new() { BackColor = Theme.Panel, ForeColor = Theme.Text, SelectionBackColor = Theme.Panel, SelectionForeColor = Theme.Text };
 
         Columns.Add(new DataGridViewCheckBoxColumn { HeaderText = "On", FillWeight = 34 });
-        foreach (var (name, weight) in new[] { ("When", 140), ("Is", 78), ("Value", 64), ("From", 64), ("Until", 72), ("Sound", 150), ("", 34), ("", 34) })
+        foreach (var (name, weight) in new[] { ("When", 134), ("Is", 76), ("Value", 62), ("From", 62), ("Until", 70), ("Sound", 150), ("", 32), ("", 32), ("", 12), ("", 34) })
             Columns.Add(new DataGridViewTextBoxColumn { CellTemplate = new FieldCell(), HeaderText = name, FillWeight = weight, ReadOnly = name is "When" or "Is" or "Sound" or "" });
         foreach (DataGridViewColumn column in Columns)
         {
@@ -59,6 +64,7 @@ public class TriggerTable : DataGridView
         Columns[After].ToolTipText = "Seconds into the run from which it can play";
         Columns[Before].ToolTipText = "Seconds into the run after which it no longer plays. Leave empty for the whole run";
         Columns[Play].ToolTipText = "Hear the sound";
+        Columns[More].ToolTipText = "All settings of this trigger: repeating, pitch, volume and more";
         Columns[Delete].ToolTipText = "Delete this trigger";
         ShowCellToolTips = true;
     }
@@ -88,7 +94,7 @@ public class TriggerTable : DataGridView
     {
         // Start from a different sound than the others, so that they can be told apart.
         var sound = AlertSound.Names.FirstOrDefault(n => _triggers.All(t => t.Sound != n)) ?? AlertSound.Names[0];
-        var trigger = new Trigger { Sound = sound };
+        var trigger = new Trigger { Sound = sound, Times = AlertSound.UsualTimes(sound) };
         _triggers.Add(trigger);
         AddRow(trigger);
         FirstDisplayedScrollingRowIndex = RowCount - 1;
@@ -141,53 +147,75 @@ public class TriggerTable : DataGridView
         row.Cells[Value].Value = trigger.Value.ToString("0.###");
         row.Cells[After].Value = trigger.After.ToString();
         row.Cells[Before].Value = trigger.Before?.ToString() ?? "";
-        row.Cells[Sound].Value = AlertSound.Names.Contains(trigger.Sound) ? trigger.Sound : Path.GetFileName(trigger.Sound) + (File.Exists(Settings.SoundPath(trigger.Sound)) ? "" : " (missing)");
+        row.Cells[Sound].Value = SoundName(trigger) + (trigger.Times > 1 ? $" \u00D7{trigger.Times}" : "");
         _showing = false;
     }
 
-    /// <summary>What a box shows while it isn't being typed in, and whether that only stands in for an empty box.</summary>
-    public (string Text, bool Placeholder) Shown(int row, int column)
+    /// <summary>Shows a trigger that was changed elsewhere.</summary>
+    public void ShowAgain(Trigger trigger)
     {
-        var trigger = (Trigger)Rows[row].Tag!;
+        if (RowOf(trigger) is not { } row) return;
+        ShowRow(row);
+        InvalidateRow(row.Index);
+    }
+
+    public static string SoundName(Trigger trigger) => trigger.Sound == AlertSound.Voice ? $"\u201C{trigger.Say}\u201D"
+        : AlertSound.IsBuiltIn(trigger.Sound) ? trigger.Sound
+        : Path.GetFileName(trigger.Sound) + (File.Exists(Settings.SoundPath(trigger.Sound)) ? "" : " (missing)");
+
+    /// <summary>What a box shows while it isn't being typed in, and whether that only stands in for an empty box.</summary>
+    public (string Text, bool Placeholder) Shown(int row, int column) =>
+        column is Value or After or Before ? Shown((Trigger)Rows[row].Tag!, column) : (Rows[row].Cells[column].Value?.ToString() ?? "", false);
+
+    /// <summary>The same for the boxes that are typed in.</summary>
+    public static (string Text, bool Placeholder) Shown(Trigger trigger, int column)
+    {
         return column switch
         {
             Value => (trigger.Value.ToString("#,0.###") + Metrics.First(m => m.Metric == trigger.Metric).Unit, false),
             After => ($"{trigger.After} s", false),
-            Before => trigger.Before is { } before ? ($"{before} s", false) : (WholeRun, true),
-            _ => (Rows[row].Cells[column].Value?.ToString() ?? "", false),
+            _ => trigger.Before is { } before ? ($"{before} s", false) : (WholeRun, true),
         };
     }
 
     // ---- Lists to pick from
 
     /// <summary>What a list cell offers, and which of them is chosen now.</summary>
-    public (string[] Items, int Selected) Choices(int row, int column)
+    public static (string[] Items, int Selected) Choices(Trigger trigger, int column)
     {
-        var trigger = (Trigger)Rows[row].Tag!;
         if (column == When) return (Metrics.Select(m => m.Name).ToArray(), Array.FindIndex(Metrics, m => m.Metric == trigger.Metric));
         if (column == Is) return (Sides, trigger.Above ? 1 : 0);
-        int sound = Array.IndexOf(AlertSound.Names, trigger.Sound);
-        return (AlertSound.Names.Prepend(ChooseFile).ToArray(), sound < 0 ? 0 : sound + 1);
+        var items = AlertSound.Names.Prepend(ChooseFile).Append(AlertSound.Voice).ToArray();
+        // A sound that is no longer offered isn't in the list, so then nothing in it is marked.
+        return (items, AlertSound.IsBuiltIn(trigger.Sound) ? Array.IndexOf(items, trigger.Sound) : 0);
     }
 
-    public void Choose(int row, int column, int choice)
+    /// <returns>Whether anything changed.</returns>
+    public static bool Choose(Trigger trigger, int column, int choice, Form? owner)
     {
-        var trigger = (Trigger)Rows[row].Tag!;
         if (column == When)
         {
             var picked = Metrics[choice];
-            if (picked.Metric == trigger.Metric) return;
+            if (picked.Metric == trigger.Metric) return false;
             // The old number means nothing for another metric, so start from a sensible one.
             (trigger.Metric, trigger.Above, trigger.Value) = (picked.Metric, picked.Above, picked.Value);
         }
         else if (column == Is) trigger.Above = choice == 1;
         else
         {
-            if (choice > 0) trigger.Sound = AlertSound.Names[choice - 1];
-            else if (PickFile() is { } file) trigger.Sound = file;
-            else return;
-            PlaySound?.Invoke(trigger.Sound);
+            var sound = choice > 0 ? AlertSound.Names.Append(AlertSound.Voice).ElementAt(choice - 1) : PickFile(owner);
+            if (sound == null) return false;
+            // The old pitch and number of times were meant for the old sound.
+            (trigger.Sound, trigger.Pitch, trigger.Times) = (sound, 0, AlertSound.UsualTimes(sound));
         }
+        return true;
+    }
+
+    public void Choose(int row, int column, int choice)
+    {
+        var trigger = (Trigger)Rows[row].Tag!;
+        if (!Choose(trigger, column, choice, FindForm())) return;
+        if (column == Sound) PlaySound?.Invoke(trigger);
         ShowRow(Rows[row]);
         Changed?.Invoke();
     }
@@ -197,7 +225,7 @@ public class TriggerTable : DataGridView
         var cell = new Point(column, row);
         if (cell == _listCell && (DateTime.UtcNow - _listClosed).TotalMilliseconds < 200) return; // the click that closed it
         var trigger = (Trigger)Rows[row].Tag!;
-        var (items, selected) = Choices(row, column);
+        var (items, selected) = Choices(trigger, column);
         DropList.Open(this, FieldIn(GetCellDisplayRectangle(column, row, true)), items, selected, i =>
         {
             if (RowOf(trigger) is { } still) Choose(still.Index, column, i);
@@ -213,14 +241,14 @@ public class TriggerTable : DataGridView
         };
     }
 
-    string? PickFile()
+    static string? PickFile(Form? owner)
     {
         using var dialog = new OpenFileDialog { Filter = "Sounds|" + string.Join(";", Settings.SoundTypes.Select(t => "*" + t)) };
-        if (dialog.ShowDialog(FindForm()) != DialogResult.OK) return null;
+        if (dialog.ShowDialog(owner) != DialogResult.OK) return null;
         try { return Settings.KeepSound(dialog.FileName); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            MessageBox.Show(FindForm(), "Couldn't copy that sound: " + e.Message, "SweatKVK");
+            MessageBox.Show(owner, "Couldn't copy that sound: " + e.Message, "SweatKVK");
             return null;
         }
     }
@@ -266,21 +294,23 @@ public class TriggerTable : DataGridView
         base.OnCellValueChanged(e);
         if (_showing || e.RowIndex < 0 || Rows[e.RowIndex].Tag is not Trigger trigger) return;
         var text = Rows[e.RowIndex].Cells[e.ColumnIndex].Value?.ToString()?.Trim() ?? "";
-        switch (e.ColumnIndex)
-        {
-            case On: trigger.Enabled = text == "True"; break;
-            case Value: trigger.Value = ParseNumber(text, trigger.Metric == Metric.Spm) ?? trigger.Value; break;
-            case After: trigger.After = ParseSeconds(text) ?? trigger.After; break;
-            case Before:
-                trigger.Before = text == "" ? null : ParseSeconds(text) ?? trigger.Before;
-                break;
-        }
+        if (e.ColumnIndex == On) trigger.Enabled = text == "True";
+        else Type(trigger, e.ColumnIndex, text);
         // Once the grid is done with this edit, show what was understood.
         BeginInvoke(() =>
         {
             if (RowOf(trigger) is { } row) { ShowRow(row); InvalidateRow(row.Index); }
             Changed?.Invoke();
         });
+    }
+
+    /// <summary>Takes over what was typed in a box, or keeps the old number if it makes no sense.</summary>
+    public static void Type(Trigger trigger, int column, string text)
+    {
+        text = text.Trim();
+        if (column == Value) trigger.Value = ParseNumber(text, trigger.Metric is Metric.Spm or Metric.Misses) ?? trigger.Value;
+        else if (column == After) trigger.After = ParseSeconds(text) ?? trigger.After;
+        else if (column == Before) trigger.Before = text == "" ? null : ParseSeconds(text) ?? trigger.Before;
     }
 
     protected override void OnCellMouseClick(DataGridViewCellMouseEventArgs e)
@@ -292,7 +322,12 @@ public class TriggerTable : DataGridView
     void Activate(int row, int column, bool byMouse = false)
     {
         if (IsList(column)) OpenList(row, column, byMouse);
-        else if (column == Play) PlaySound?.Invoke(((Trigger)Rows[row].Tag!).Sound);
+        else if (column == Play) PlaySound?.Invoke((Trigger)Rows[row].Tag!);
+        else if (column == More)
+        {
+            var trigger = (Trigger)Rows[row].Tag!;
+            BeginInvoke(() => { Deselect(); ShowMore?.Invoke(trigger); });
+        }
         else if (column == Delete) BeginInvoke(() => Remove(row));
     }
 
@@ -328,7 +363,16 @@ public class TriggerTable : DataGridView
     {
         base.OnCellMouseMove(e);
         SetHot(new Point(e.ColumnIndex, e.RowIndex));
-        Cursor = e.RowIndex < 0 ? Cursors.Default : e.ColumnIndex is Value or After or Before ? Cursors.IBeam : Cursors.Hand;
+        Cursor = e.RowIndex < 0 ? Cursors.Default : e.ColumnIndex is Value or After or Before ? Cursors.IBeam : e.ColumnIndex == Gap ? Cursors.Default : Cursors.Hand;
+    }
+
+    // Moving from a cell to the empty part below the rows stays within the table, without any event for cells.
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        if (HitTest(e.X, e.Y).Type is DataGridViewHitTestType.Cell or DataGridViewHitTestType.ColumnHeader) return;
+        SetHot(new Point(-1, -1));
+        Cursor = Cursors.Default;
     }
 
     protected override void OnMouseLeave(EventArgs e)
@@ -371,14 +415,20 @@ public class TriggerTable : DataGridView
             Draw.Field(g, field, text, e.CellStyle.Font ?? Font, this, IsList(e.ColumnIndex), hot, trigger.Enabled && !placeholder,
                 wrong: e.ColumnIndex == Before && trigger.NeverPlays);
         }
-        else
+        else if (e.ColumnIndex != Gap)
         {
             if (hot) Draw.Fill(g, field, LogicalToDeviceUnits(4), Theme.FieldHot);
-            TextRenderer.DrawText(g, e.ColumnIndex == Play ? "\u25B6" : "\u2715", e.CellStyle.Font, field,
-                !hot ? Theme.Muted : e.ColumnIndex == Play ? Theme.Accent : Theme.Red,
+            TextRenderer.DrawText(g, e.ColumnIndex == Play ? "\u25B6" : e.ColumnIndex == More ? "\uE713" : "\u2715", e.ColumnIndex == More ? _icons : e.CellStyle.Font, field,
+                !hot ? Theme.Muted : e.ColumnIndex == Play ? Theme.Accent : e.ColumnIndex == More ? Theme.Text : Theme.Red,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
         }
         e.Handled = true;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) _icons.Dispose();
+        base.Dispose(disposing);
     }
 
     protected override void OnPaint(PaintEventArgs e)

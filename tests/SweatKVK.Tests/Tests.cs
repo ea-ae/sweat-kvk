@@ -20,7 +20,7 @@ public class PanelReaderTests
     public async Task ReadsRealScreenshot()
     {
         using var shot = RealPanel();
-        Assert.Equal(new Reading(4, 406, 3, 3, 100, 0.7, 1.476), await LocateAndRead(shot));
+        Assert.Equal(new Reading(4, 406, 3, 3, 100, 0.7, 1.476, 0), await LocateAndRead(shot));
     }
 
     [Fact]
@@ -33,7 +33,7 @@ public class PanelReaderTests
             g.Clear(Color.FromArgb(150, 150, 165));
             g.DrawImage(shot, new Rectangle(1900, 900, shot.Width, shot.Height));
         }
-        Assert.Equal(new Reading(4, 406, 3, 3, 100, 0.7, 1.476), await LocateAndRead(frame));
+        Assert.Equal(new Reading(4, 406, 3, 3, 100, 0.7, 1.476, 0), await LocateAndRead(frame));
     }
 
     [Theory]
@@ -46,7 +46,7 @@ public class PanelReaderTests
     {
         using var shot = RealPanel();
         using var resized = new Bitmap(shot, (int)(shot.Width * size), (int)(shot.Height * size));
-        Assert.Equal(new Reading(4, 406, 3, 3, 100, 0.7, 1.476), await LocateAndRead(resized));
+        Assert.Equal(new Reading(4, 406, 3, 3, 100, 0.7, 1.476, 0), await LocateAndRead(resized));
     }
 
     [Theory]
@@ -65,14 +65,14 @@ public class PanelReaderTests
             var panel = new Rectangle(38, 20, 236, 168); // only the panel itself, flush with the screen edge
             g.DrawImage(shot, new Rectangle((int)((width - 236) * x), (int)((height - 168) * y), 236, 168), panel, GraphicsUnit.Pixel);
         }
-        Assert.Equal(new Reading(4, 406, 3, 3, 100, 0.7, 1.476), await LocateAndRead(frame));
+        Assert.Equal(new Reading(4, 406, 3, 3, 100, 0.7, 1.476, 0), await LocateAndRead(frame));
     }
 
     [Theory]
-    [InlineData("45/50 (90.0 %)", 50, 90.0)]
-    [InlineData("131/187 (70.1 %)", 187, 70.1)]
-    [InlineData("45/50 (80.0 %)", 50, null)] // the two halves disagree: misread
-    public async Task ReadsAccuracy(string text, int shots, double? expected)
+    [InlineData("45/50 (90.0 %)", 50, 90.0, 5)]
+    [InlineData("131/187 (70.1 %)", 187, 70.1, 56)]
+    [InlineData("45/50 (80.0 %)", 50, null, null)] // the two halves disagree: misread
+    public async Task ReadsAccuracyAndMisses(string text, int shots, double? expected, int? misses)
     {
         using var shot = RealPanel();
         using var frame = new Bitmap(shot);
@@ -85,7 +85,7 @@ public class PanelReaderTests
             g.DrawString(text, font, Brushes.White, new RectangleF(120, 103, 148, 18), new StringFormat { Alignment = StringAlignment.Far });
         }
         var reading = await LocateAndRead(frame);
-        Assert.Equal((shots, expected), (reading!.Shots, reading.Accuracy));
+        Assert.Equal((shots, expected, misses), (reading!.Shots, reading.Accuracy, reading.Misses));
     }
 
     // Real panel with the two values repainted, to cover the other digits. The font only approximates the game's.
@@ -116,7 +116,7 @@ public class PanelReaderTests
             for (int i = 0; i < 3; i++) g.DrawString(parts[i], big, Brushes.White, 153 + 26 * i, 28);
             for (int i = 0; i < 2; i++) g.DrawString(":", big, Brushes.White, 172 + 26 * i, 28);
         }
-        Assert.Equal(new Reading(seconds, expected, 3, 3, 100, 0.7, 1.476), await LocateAndRead(frame));
+        Assert.Equal(new Reading(seconds, expected, 3, 3, 100, 0.7, 1.476, 0), await LocateAndRead(frame));
     }
 }
 
@@ -223,7 +223,7 @@ public class TriggerTests
     {
         var monitor = new RunMonitor();
         return string.Join(" ", Enumerable.Range(0, 240).SelectMany(i => monitor
-            .Feed(new Reading(i / 4, 800, i / 4, i / 2, 80, 1.2, 0.7), i * 0.25, triggers, 1000)
+            .Feed(new Reading(i / 4, 800, i / 4, i / 2, 80, 1.2, 0.7, i / 10), i * 0.25, triggers, 1000)
             .Select(t => $"{Array.IndexOf(triggers, t)}@{i / 4}")));
     }
 
@@ -249,6 +249,27 @@ public class TriggerTests
         new Trigger { Metric = Metric.Spm, Value = 900, Enabled = false }));
 
     [Fact]
+    public void CountsMisses() => // the 11th comes at 27.5 seconds and has to be seen for one more
+        Assert.Equal("0@28", Fired(new Trigger { Metric = Metric.Misses, Above = true, Value = 10, After = 5 }));
+
+    [Theory]
+    [InlineData(1, 15)]
+    [InlineData(20, 20)]
+    public void WaitsAsLongAsToldTo(int hold, int at) =>
+        Assert.Equal($"0@{at}", Fired(new Trigger { Metric = Metric.Spm, Value = 900, HoldFor = hold }));
+
+    [Fact]
+    public void RepeatsOnlyWhileItHolds()
+    {
+        var monitor = new RunMonitor();
+        var trigger = new Trigger { Metric = Metric.Spm, Value = 900, After = 5, Before = 50, RepeatEvery = 10 };
+        var at = Enumerable.Range(0, 240).Where(i => monitor // good again from 20 to 30 seconds
+            .Feed(new Reading(i / 4, i is >= 80 and < 120 ? 950 : 800, i / 4, i / 2), i * 0.25, new[] { trigger }).Count > 0).Select(i => i / 4);
+        Assert.Equal(new[] { 5, 15, 31, 41 }, at);
+        Assert.Equal(1, monitor.Fired);
+    }
+
+    [Fact]
     public void SilentOnceIntervalIsOver()
     {
         var monitor = new RunMonitor();
@@ -263,21 +284,76 @@ public class TriggerTests
         Assert.Null(new Trigger { Metric = Metric.Accuracy }.Holds(new Reading(1, 1, 1, 1), 1000));
         Assert.Null(new Trigger().Holds(new Reading(1, 1, 1, 1), null));
         Assert.Null(new Trigger { Metric = Metric.TimeToKill }.Holds(new Reading(1, 1, 0, 1, 0, 0, 0), null));
-    }}
+    }
+}
+
+public class HotkeyTests
+{
+    [Theory]
+    [InlineData("F9")]
+    [InlineData("Ctrl+F9")]
+    [InlineData("Ctrl+Alt+Shift+K")]
+    [InlineData("Alt+1")]
+    [InlineData("Shift+F2")]
+    [InlineData("Ctrl+PageUp")]
+    public void ReadsWhatItWrites(string text) => Assert.Equal(text, Hotkey.Parse(text)?.ToString());
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("W")]          // the game needs these
+    [InlineData("Shift+W")]
+    [InlineData("Space")]
+    [InlineData("Alt+F4")]     // Windows needs these
+    [InlineData("Alt+Tab")]
+    [InlineData("F12")]
+    [InlineData("Ctrl+LWin")]
+    [InlineData("Ctrl+")]
+    [InlineData("Ctrl+nonsense")]
+    [InlineData("Ctrl+12")]
+    public void RefusesTheRest(string? text) => Assert.Null(Hotkey.Parse(text));
+}
 
 public class AlertSoundTests
 {
     [Fact]
     public void SoundsAreAudibleShortAndNeverClip() => Assert.All(AlertSound.Names, name =>
     {
-        var samples = AlertSound.Render(name);
+        var samples = AlertSound.Shape(AlertSound.Render(name), 0, AlertSound.UsualTimes(name));
         Assert.InRange(samples.Max(Math.Abs), 0.2, 0.95);
-        Assert.InRange(samples.Length / 44100.0, 0.1, 1.25);
+        Assert.InRange(samples.Length / 44100.0, 0.1, name is "Sad trombone" or "Dubstep intro" ? 3 : 1.25); // jokes need their time
     });
 
     [Fact]
     public void SoundsAreAllDifferent() =>
         Assert.Equal(AlertSound.Names.Length, AlertSound.Names.Select(n => string.Join(",", AlertSound.Render(n).Take(9000))+AlertSound.Render(n).Length).Distinct().Count());
+
+    [Fact]
+    public void PitchAndTimesChangeTheSound()
+    {
+        var ding = AlertSound.Render("Ding");
+        Assert.Equal(ding, AlertSound.Shape(ding, 0, 1));
+        Assert.Equal(ding.Length / 2, AlertSound.Shape(ding, 12, 1).Length); // an octave up is twice as fast
+        Assert.True(AlertSound.Shape(ding, 0, 3).Length > ding.Length * 3);
+    }
+
+    [Fact]
+    public async Task VoiceAlwaysGivesSomethingToHear() // a beep where Windows has no voice
+    {
+        Assert.NotEmpty(await AlertSound.SamplesAsync(new Trigger { Sound = AlertSound.Voice }));
+        Assert.NotEmpty(await AlertSound.SamplesAsync(new Trigger { Sound = AlertSound.Voice, Say = "" }));
+    }
+
+    [Theory] // sounds that are no longer in the list
+    [InlineData("Pips")]
+    [InlineData("Laser")]
+    [InlineData("Game over")]
+    public void OldSoundsStillPlay(string name)
+    {
+        Assert.True(AlertSound.IsBuiltIn(name));
+        Assert.DoesNotContain(name, AlertSound.Names);
+        Assert.NotEqual(AlertSound.Render("Beep"), AlertSound.Render(name));
+    }
 
     [Fact]
     public void PipsAreThirteenBeeps()
@@ -310,6 +386,22 @@ public class SettingsTests
         var back = Settings.Parse(settings.ToJson());
         Assert.Equal(2, back.ProfileFor("VT Pasu").Triggers.Count);
         Assert.Equal(settings.ToJson(), back.ToJson());
+    }
+
+    [Fact]
+    public void TriggersFromBeforeKeepSoundingTheSame()
+    {
+        var trigger = Settings.Parse("{\"Profiles\":[{\"Name\":\"Default\",\"Triggers\":[{\"Metric\":\"Spm\",\"Value\":800,\"Sound\":\"Pips\"}]}]}").Default.Triggers[0];
+        Assert.Equal(("Pips", 1, 0, 100, 1, (int?)null), (trigger.Sound, trigger.Times, trigger.Pitch, trigger.Volume, trigger.HoldFor, trigger.RepeatEvery));
+    }
+
+    [Fact]
+    public void NextProfileGoesRound()
+    {
+        var settings = new Settings();
+        settings.AddCopy(settings.Default, "B");
+        Assert.Equal(new[] { "B", "Default", "B" }, Enumerable.Range(0, 3).Select(_ => settings.AssignNext("x").Name));
+        Assert.Equal("Default", settings.ProfileFor("y").Name);
     }
 
     [Theory]
@@ -548,7 +640,7 @@ public class TriggerTableTests
         using var form = new QuietForm { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Location = new Point(-5000, -5000), Size = new Size(900, 300) };
         var table = new TriggerTable { Dock = DockStyle.Fill };
         table.Changed += () => changes++;
-        table.PlaySound += played.Add;
+        table.PlaySound += trigger => played.Add(trigger.Sound);
         form.Controls.Add(table);
         form.Show();
         table.Edit(triggers);
@@ -561,9 +653,9 @@ public class TriggerTableTests
         }
         void Pick(int column, string choice)
         {
-            table.Choose(0, column, Array.IndexOf(table.Choices(0, column).Items, choice));
+            table.Choose(0, column, Array.IndexOf(TriggerTable.Choices(triggers[0], column).Items, choice));
             Assert.Equal(choice, table[column, 0].FormattedValue);
-            Assert.Equal(choice, table.Choices(0, column).Items[table.Choices(0, column).Selected]);
+            Assert.Equal(choice, TriggerTable.Choices(triggers[0], column).Items[TriggerTable.Choices(triggers[0], column).Selected]);
         }
 
         Pick(TriggerTable.When, "Average TTK");
@@ -582,9 +674,9 @@ public class TriggerTableTests
         Assert.Null(triggers[0].Before);
         Assert.Equal(("run end", true), table.Shown(0, TriggerTable.Before));
         Assert.Equal(("0.65 s", false), table.Shown(0, TriggerTable.Value));
-        Pick(TriggerTable.Sound, "Laser");
-        Assert.Equal("Laser", triggers[0].Sound);
-        Assert.Equal("Laser", Assert.Single(played));
+        Pick(TriggerTable.Sound, "Siren");
+        Assert.Equal("Siren", triggers[0].Sound);
+        Assert.Equal("Siren", Assert.Single(played));
         table[TriggerTable.On, 0].Value = false;
         Assert.False(triggers[0].Enabled);
 

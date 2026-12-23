@@ -30,6 +30,7 @@ public class MainForm : Form
     bool _missing;          // looked for SPM in the game without ever finding it
     Form _front;            // the window that message boxes belong to
     DateTime _moreClosed;
+    readonly Hotkeys _hotkeys = new();
     string? _statsFolder;
     DateTime _statsSeen, _sessionSeen;
     string? _playing;       // the scenario the game has loaded, as far as we know
@@ -85,7 +86,7 @@ public class MainForm : Form
         card.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         var names = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, Margin = Padding.Empty, Anchor = AnchorStyles.Left };
         names.Controls.AddRange(new Control[] { _scenario, _bestText });
-        var uses = Theme.Label("uses", Theme.Muted);
+        var uses = Theme.Label("Profile", Theme.Muted);
         uses.Anchor = AnchorStyles.Right;
         card.Controls.AddRange(new Control[] { names, uses, _uses });
 
@@ -112,7 +113,8 @@ public class MainForm : Form
         Controls.Add(rows);
 
         _table.Changed += () => { Save(); ShowScenario(); };
-        _table.PlaySound += sound => AlertSound.Play(_volume.Value, Settings.SoundPath(sound), sound);
+        _table.PlaySound += Play;
+        _table.ShowMore += OpenTrigger;
         _uses.Picked += PickProfile;
         _bestText.Click += (_, _) => { if (_statsFolder == null) OpenSettings(); };
         _volume.Value = _settings.Volume;
@@ -282,13 +284,48 @@ public class MainForm : Form
 
     // ---- Settings
 
+    // While the game is in front there is nothing to see of this window, so a voice says what a keybind did.
+    void Say(string text) => Play(new Trigger { Sound = AlertSound.Voice, Say = text });
+
+    protected override void WndProc(ref Message message)
+    {
+        base.WndProc(ref message);
+        int key = Hotkeys.PressedIn(message);
+        if (key == 0)
+        {
+            _enabled.Checked = !_enabled.Checked;
+            Say(_enabled.Text);
+        }
+        else if (key == 1 && _playing != null)
+        {
+            var profile = _settings.AssignNext(_playing);
+            Save();
+            ShowProfile(profile);
+            Say(profile.Name);
+        }
+    }
+
+    /// <summary>Claims the keybinds while the game is in front and gives them back otherwise.</summary>
+    void ClaimKeys(bool playing) => _hotkeys.Claim(Handle, playing ? Hotkey.Parse(_settings.AlertsKey) : null, playing ? Hotkey.Parse(_settings.ProfileKey) : null);
+
+    void Play(Trigger trigger) => _ = AlertSound.PlayAsync(_volume.Value, trigger);
+
+    void OpenTrigger(Trigger trigger)
+    {
+        using var dialog = new TriggerDialog(trigger, () => { _table.ShowAgain(trigger); ShowScenario(); }, () => Play(trigger));
+        dialog.Heard += () => Play(trigger);
+        dialog.ShowDialog(this);
+        Save();
+    }
+
     void OpenSettings()
     {
         using var dialog = new SettingsDialog(() => (_statsFolder == null ? null : Path.GetDirectoryName(_statsFolder), _settings.GameFolder != null),
-            ChooseFolder, () => { _settings.GameFolder = null; Save(); FindStats(); ShowScenario(); }, ExportAll, ImportAll);
+            ChooseFolder, () => { _settings.GameFolder = null; Save(); FindStats(); ShowScenario(); }, ExportAll, ImportAll, () => _settings);
         _front = dialog;
         try { dialog.ShowDialog(this); }
         finally { _front = this; }
+        Save();
     }
 
     const string ExportFilter = "SweatKVK settings|*.zip";
@@ -316,7 +353,8 @@ public class MainForm : Form
 
     void Use(Settings imported)
     {
-        imported.GameFolder = _settings.GameFolder; // belongs to this PC
+        // These belong to this PC.
+        (imported.GameFolder, imported.AlertsKey, imported.ProfileKey) = (_settings.GameFolder, _settings.AlertsKey, _settings.ProfileKey);
         _settings = imported;
         _tabs.Tag = null; // the tabs belong to the old profiles
         _volume.Value = imported.Volume;
@@ -463,6 +501,7 @@ public class MainForm : Form
                         }
                     }
 
+                    ClaimKeys(GameScreen.ActiveArea(kovaaks) != null);
                     if (!_settings.Enabled)
                     {
                         // Off means off: nothing is captured, and runs are tracked afresh once back on.
@@ -515,7 +554,7 @@ public class MainForm : Form
                                 misses = 0;
                                 foreach (var trigger in monitor.Feed(reading, now, _settings.ProfileFor(_playing).Triggers, _best))
                                 {
-                                    _ = AlertSound.QueueAsync(_volume.Value, Settings.SoundPath(trigger.Sound), trigger.Sound);
+                                    _ = AlertSound.QueueAsync(_volume.Value, trigger);
                                     _table.Flash(trigger);
                                 }
                                 if (reading.Spm is { } spm)
@@ -541,5 +580,6 @@ public class MainForm : Form
         }
         catch (OperationCanceledException) { }
         catch (Exception e) { ShowStatus(Theme.Red, "Stopped: " + e.Message); }
+        finally { if (IsHandleCreated) ClaimKeys(false); }
     }
 }
