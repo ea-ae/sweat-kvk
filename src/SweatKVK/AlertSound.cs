@@ -24,6 +24,10 @@ public static class AlertSound
         ("Retro pips", () => Repeat(Pip(1000, wave: Square))),
         ("Short pips", () => Join(Pip(1500), Pip(1500), Pip(1500))),
         ("Single beep", () => Pip(1500, 0.2, 0)),
+        ("Soft beep", () => Soft(1000, 0.15)),
+        ("Soft high beep", () => Soft(1500, 0.12)),
+        ("Soft low beep", () => Soft(600, 0.18)),
+        ("Soft blip", () => Soft(1200, 0.1)),
         ("Trill", () => Repeat(Pip(1400, 0.04, 0), Pip(1800, 0.04, 0))),
         ("Chirps", () => Repeat(Slide(1200, 2400, 0.06), Silence(0.06))),
         ("Crickets", () => Join(Cricket(), Silence(0.2), Cricket(), Silence(0.2), Cricket())),
@@ -126,6 +130,10 @@ public static class AlertSound
 
     static double[] Pip(double hz, double on = 0.040, double gap = 0.035, Func<double, double>? wave = null) =>
         Build(on + gap, t => Edges(t, on) * (wave ?? Sine)(hz * t));
+
+    // One quiet beep that swells and fades instead of starting and stopping.
+    static double[] Soft(double hz, double seconds) =>
+        Build(seconds, t => 0.22 * Sine(hz * t) * Math.Pow(Math.Sin(Math.PI * t / seconds), 2));
 
     // Struck: starts at once and dies away.
     static double[] Pluck(double hz, double seconds, Func<double, double>? wave = null) =>
