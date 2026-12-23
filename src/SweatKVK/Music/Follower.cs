@@ -15,7 +15,11 @@ public sealed class Follower : IMusic
     const double TooLong = 1, Check = 8;     // what a beat costs from which no ending can be reached in time, and how often that is checked, in seconds
     const double Late = 0.3, Near = 0.12;    // how long a hit waits to hear how to end, and how early it may be
 
-    const string LastHit = "last hit", BigEnding = "new best", RestartHit = "restart hit";
+    const string LastHit = "last hit", BigEnding = "new best", RestartHit = "restart hit", QuietEnd = "quiet end";
+    const double Margin = 4;                 // drums and bass come back only when this much more is wanted
+    const double IntroFor = 8;               // seconds without them at the start, unless it is told sooner how much is wanted
+    /// <summary>The layer that <see cref="QuietPart"/> does without.</summary>
+    public const string Band = "band";
 
     readonly Preset _preset;
     readonly FollowerSettings _song;
@@ -34,6 +38,8 @@ public sealed class Follower : IMusic
     double? _due, _pausedAt;
     string? _end; // the clip to end with
     bool _again;  // starts again after it
+    bool _quiet;  // no drums and bass
+    double _introUntil, _introWith;
 
     public Follower(Preset preset)
     {
@@ -69,7 +75,7 @@ public sealed class Follower : IMusic
     public double Intensity { get; set; } = 30;
     public bool Playing { get; private set; }
     public bool Ending => _end != null;
-    public double Energy => Playing ? _energy[_beat] : 0;
+    public double Energy => !Playing ? 0 : _quiet && Quiet(_beat) is { } part ? part.Energy : _energy[_beat];
     public double EnergyAt(double song) => _preset.Song.BeatAt(song) is >= 0 and var beat ? _energy[beat] : 0;
     public double Position => _preset.Song.Beats[_beat];
 
@@ -81,6 +87,7 @@ public sealed class Follower : IMusic
             return;
         }
         (Playing, _end, _again, _next, _since, _solvedFor, _due, _pausedAt) = (true, null, false, now, Apart, double.NaN, null, null);
+        (_introUntil, _introWith) = (now + IntroFor, Intensity);
         Array.Fill(_used, double.MinValue);
         // From the start of a part, whichever is the closest.
         _beat = _song.Starts.Select(_preset.Song.BeatAt).MinBy(b => Math.Abs(_energy[b] - Intensity));
@@ -131,6 +138,7 @@ public sealed class Follower : IMusic
         double stretch = Stretch();
         if ((_end ?? (IsDue ? LastHit : null)) is { } name && EndsHere())
         {
+            if (name == LastHit && _quiet) name = QuietEnd; // the loud one would come out of nowhere
             play.Add(new StopSong(_next));
             play.Add(new PlayClip(_next, name, _preset.Clips[name], beats[_beat], stretch));
             if (!_again)
@@ -151,10 +159,20 @@ public sealed class Follower : IMusic
         if (_again && _energy[_beat] < _song.Calm) (_end, _again) = (null, false); // calm by now, so it can just go on
         double length = _lengths[_beat] * stretch;
         play.Add(new PlayBar(_next, _beat / _preset.Song.BeatsPerBar + 1, new[] { beats[_beat], beats[_beat + 1] }, new[] { length }, ""));
+        if ((_beat % _preset.Song.BeatsPerBar == 0 || _since == 0) && WantsQuiet() != _quiet)
+        {
+            _quiet = !_quiet;
+            play.Add(new SetLayers(_next, new Dictionary<string, double> { [Band] = _quiet ? 0 : 1 }, 0));
+        }
         _next += length;
         _beat++;
         _since = Math.Min(Apart, _since + 1);
     }
+
+    QuietPart? Quiet(int beat) => _song.Quiet.FirstOrDefault(q => beat >= q.FromBeat && beat < q.ToBeat);
+
+    bool WantsQuiet() => Quiet(_beat) is { } part
+        && (Intensity < part.Below + (_quiet ? Margin : 0) || Intensity == _introWith && _next < _introUntil);
 
     bool EndsHere()
     {

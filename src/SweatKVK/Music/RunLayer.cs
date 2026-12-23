@@ -7,6 +7,7 @@ namespace SweatKVK.Music;
 public class RunLayer
 {
     public const double Unknown = 48;  // before anything can be told, and between runs: calm, but ready to go up
+    const double Opening = 8, LongRun = 120; // runs of this many seconds have the time for a slow opening
     const double Down = 2;             // seconds in which one missed target doesn't show
     const double Step = 3;             // smaller changes aren't worth a new way through the song
     const double Close = 80, CloseFor = 3, ChokeBelow = 77, Back = 79, BackFor = 1, FarBelow = 47;
@@ -40,7 +41,7 @@ public class RunLayer
     {
         if (_intensity != null) Restarted(now); // nobody told us
         (_intensity, _best, _length, _startedAt) = (intensity, best, length, since ?? now);
-        _music.Intensity = Unknown;
+        _music.Intensity = length >= LongRun ? Opening : Unknown;
         _music.Start(now);
         _music.EndAt(_startedAt + length);
     }

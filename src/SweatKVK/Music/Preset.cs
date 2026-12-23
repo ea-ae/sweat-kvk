@@ -211,11 +211,25 @@ public class State
     [JsonIgnore] public State Leaf => Initial == null ? this : Children[Initial].Leaf;
 }
 
+/// <summary>A part that can be played without drums and bass, which are missing in quiet.wav.</summary>
+public class QuietPart
+{
+    public double From { get; set; }
+    public double To { get; set; }
+    /// <summary>How much energy it has then.</summary>
+    public double Energy { get; set; }
+    /// <summary>Drums and bass leave when less than this is wanted.</summary>
+    public double Below { get; set; }
+    [JsonIgnore] public int FromBeat { get; internal set; }
+    [JsonIgnore] public int ToBeat { get; internal set; }
+}
+
 /// <summary>What <see cref="Follower"/> needs to know about the song. Times are seconds in it.</summary>
 public class FollowerSettings
 {
     /// <summary>From which second on, and how much, from 0 to 100. With a third number it changes evenly to that until the next.</summary>
     public List<double[]> Energy { get; set; } = new();
+    public List<QuietPart> Quiet { get; set; } = new();
     /// <summary>Its own jumps. The names are only for people.</summary>
     public Dictionary<string, List<Jump>> Jumps { get; set; } = new();
     /// <summary>Where it can start from silence. The one with the closest energy counts.</summary>
@@ -354,6 +368,17 @@ public class Preset
         Require(f.Jumps.Values.SelectMany(j => j).Any(j => j.FromBeat == leave), $"{place}.leave", "no jump leaves there");
         if (f.NoEnd != null) CheckSection($"{place}.noEnd", f.NoEnd);
         CheckCondition($"{place}.hitOn", f.HitOn);
+        for (int i = 0; i < f.Quiet.Count; i++)
+        {
+            var (part, at) = (f.Quiet[i], $"{place}.quiet[{i}]");
+            Require(part != null, at, "is empty");
+            CheckBarLine($"{at}.from", part.From);
+            CheckBarLine($"{at}.to", part.To);
+            (part.FromBeat, part.ToBeat) = (Song.BeatAt(part.From), Song.BeatAt(part.To));
+            Require(part.FromBeat < part.ToBeat, at, "has to end after it starts");
+            Require(part.Energy is >= 0 and <= 100 && part.Below is >= 0 and <= 100, at, "energy and below have to be from 0 to 100");
+        }
+        if (f.Quiet.Count > 0) Require(Clips.ContainsKey("quiet end"), "clips", "quiet parts need a \"quiet end\"");
         foreach (var name in new[] { "last hit", "new best", "restart hit" }) Require(Clips.ContainsKey(name), "clips", $"the follower needs a \"{name}\"");
     }
 

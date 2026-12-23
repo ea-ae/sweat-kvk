@@ -12,6 +12,7 @@ public sealed class LiveMusic : IDisposable
     const double BetweenReadings = 0.15;
     const double Noticed = 0.75;                  // the panel shows a new run so long after the game counts its start
     const double PausedAfter = 1.6, LostAfter = 3; // seconds without a tick of the panel's timer: when it was read, and when it wasn't
+    const double MostSpm = 3;                     // times the best: more than that was misread
     const double EndMargin = 1.5;                 // so close to its end, a run that stands still is over, not paused
 
     /// <summary>What is known about the scenario being played.</summary>
@@ -45,10 +46,10 @@ public sealed class LiveMusic : IDisposable
     /// <exception cref="InvalidDataException">Says what is wrong with a file.</exception>
     public static LiveMusic Open(string name)
     {
-        var (preset, cuts, song) = SongArchive.Load(name);
+        var (preset, cuts, song, quiet) = SongArchive.Load(name);
         var file = Path.Combine(SongArchive.Folder, "log.txt");
         if (new FileInfo(file) is { Exists: true, Length: > 1_000_000 }) File.Delete(file);
-        var music = new LiveMusic(preset, new SongPlayer(song, cuts),
+        var music = new LiveMusic(preset, new SongPlayer(song, cuts, quiet),
             line => { try { File.AppendAllText(file, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}  {line}\n"); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { } });
         music._speakers = new Speakers(music.Fill, e => music._log("Sound stopped: " + e.Message));
         return music;
@@ -68,6 +69,7 @@ public sealed class LiveMusic : IDisposable
         lock (_lock)
         {
             if (_scenario == null) return;
+            if (reading?.Spm > MostSpm * _scenario.Best) return; // happens for a moment around a restart
             double sound = _player.Now - Heard, offset = sound - now;
             if (monitor != _monitor) (_monitor, _runs) = (monitor, 0);
             if (monitor.Runs != _runs && monitor.RunSeconds != null)
@@ -168,6 +170,7 @@ public sealed class LiveMusic : IDisposable
                         _log(FormattableString.Invariant($"{RunTime(bar.At)}  Tempo {(tempo - 1) * 100:+0.0;-0.0;0} %"));
                     }
                 }
+                if (instruction is SetLayers layers) _log(FormattableString.Invariant($"{RunTime(layers.At)}  Drums and bass {(layers.Volumes[Follower.Band] > 0 ? "in" : "out")}, desired {_music.Intensity:0}"));
                 if (instruction is PlayClip) _songAt = null;
                 if (instruction is PlayClip clip) _log(FormattableString.Invariant($"{clip.Name}, {RunTime(clip.At + Heard)} into the run, desired {_music.Intensity:0}"));
             }
