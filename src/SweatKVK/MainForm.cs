@@ -17,18 +17,19 @@ public class MainForm : Form
     readonly Label _scenario = Theme.Label("Looking for the scenario...");
     readonly Label _bestText = Theme.Label(color: Theme.Muted);
     readonly SelectBox _uses = new() { AccessibleName = "Profile for this scenario", Size = new Size(210, 30), Anchor = AnchorStyles.Right };
-    readonly FlowLayoutPanel _tabs = new() { AutoSize = true, MaximumSize = new Size(ContentWidth, 0), Margin = new Padding(0, 12, 0, 0) };
+    readonly FlowLayoutPanel _tabs = new() { AutoSize = true, WrapContents = false, Margin = new Padding(0, 12, 0, 0) };
     readonly TriggerTable _table = new() { Dock = DockStyle.Top, Height = 250 };
     readonly Label _about = Theme.Label(color: Theme.Muted);
-    readonly Button _rename, _delete, _auto;
+    readonly Button _rename, _delete;
     readonly Slider _volume = new() { Size = new Size(200, 24), Margin = new Padding(0, 4, 10, 4), Anchor = AnchorStyles.Left, AccessibleName = "Volume" };
     readonly Label _volumeText = Theme.Label();
-    readonly Label _folder = Theme.Label(color: Theme.Muted);
     readonly ToolTip _tips = new() { AutoPopDelay = 15000 };
 
     string? _found;         // the last status with SPM in it
     double _foundAt;        // when that was, on the watch loop's clock
     bool _missing;          // looked for SPM in the game without ever finding it
+    Form _front;            // the window that message boxes belong to
+    DateTime _moreClosed;
     string? _statsFolder;
     DateTime _statsSeen, _sessionSeen;
     string? _playing;       // the scenario the game has loaded, as far as we know
@@ -43,6 +44,7 @@ public class MainForm : Form
     {
         _settings = settings;
         _shown = settings.Default;
+        _front = this;
         Text = "SweatKVK";
         Theme.Apply(this);
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -56,14 +58,22 @@ public class MainForm : Form
 
         _dot.Margin = new Padding(0, 4, 2, 4);
         _scenario.Font = new Font("Segoe UI Semibold", 13f);
-        _scenario.AutoSize = _bestText.AutoSize = _about.AutoSize = _folder.AutoSize = _status.AutoSize = false;
-        _scenario.AutoEllipsis = _bestText.AutoEllipsis = _about.AutoEllipsis = _folder.AutoEllipsis = _status.AutoEllipsis = true;
-        _status.Size = new Size(650, 24);
-        _status.TextAlign = _about.TextAlign = _folder.TextAlign = ContentAlignment.MiddleLeft;
+        _scenario.AutoSize = _bestText.AutoSize = _about.AutoSize = _status.AutoSize = false;
+        _scenario.AutoEllipsis = _bestText.AutoEllipsis = _about.AutoEllipsis = _status.AutoEllipsis = true;
+        _status.Dock = DockStyle.Fill;
+        _status.TextAlign = _about.TextAlign = ContentAlignment.MiddleLeft;
         _scenario.Size = new Size(510, 28);
         _bestText.Size = new Size(510, 22);
         _scenario.Margin = Padding.Empty;
         _bestText.Margin = new Padding(2, 0, 0, 0); // lines up with the larger text above
+
+        var gear = new GearButton { Size = new Size(30, 30), Margin = Padding.Empty, Anchor = AnchorStyles.Right };
+        gear.Click += (_, _) => OpenSettings();
+        _tips.SetToolTip(gear, "Settings");
+        var top = new TableLayoutPanel { Size = new Size(ContentWidth, 32), ColumnCount = 4, RowCount = 1, Margin = Padding.Empty };
+        for (int i = 0; i < 4; i++) top.ColumnStyles.Add(i == 2 ? new ColumnStyle(SizeType.Percent, 100) : new ColumnStyle(SizeType.AutoSize));
+        top.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        top.Controls.AddRange(new Control[] { _enabled, _dot, _status, gear });
 
         // What is being played, and the profile that goes with it.
         var card = new TableLayoutPanel
@@ -90,32 +100,17 @@ public class MainForm : Form
         editor.Controls.Add(_table);
         editor.Controls.Add(under);
 
-        _auto = Theme.Button("Find automatically", () => { _settings.GameFolder = null; Save(); FindStats(); });
-        _folder.Size = new Size(430, 26);
-
         var rows = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, Dock = DockStyle.Fill };
-        FlowLayoutPanel Row(params Control[] controls)
-        {
-            var line = new FlowLayoutPanel { AutoSize = true, Margin = Padding.Empty, WrapContents = false };
-            line.Controls.AddRange(controls);
-            rows.Controls.Add(line);
-            return line;
-        }
-        Row(_enabled, _dot, _status);
-        rows.Controls.AddRange(new Control[] { card, _tabs, editor });
         var volumeName = Theme.Label("Volume", Theme.Muted);
-        var folderName = Theme.Label("Game folder", Theme.Muted);
-        var settingsName = Theme.Label("Settings", Theme.Muted);
-        foreach (var name in new[] { volumeName, folderName, settingsName })
-            (name.AutoSize, name.Size, name.TextAlign) = (false, new Size(84, 24), ContentAlignment.MiddleLeft);
-        Row(volumeName, _volume, _volumeText).Margin = new Padding(0, 12, 0, 0);
-        Row(folderName, _folder, Theme.Button("Change...", ChooseFolder), _auto);
-        Row(settingsName, Theme.Button("Export all...", ExportAll), Theme.Button("Import...", ImportAll));
+        var volume = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 12, 0, 0) };
+        volume.Controls.AddRange(new Control[] { volumeName, _volume, _volumeText });
+        rows.Controls.AddRange(new Control[] { top, card, _tabs, editor, volume });
         Controls.Add(rows);
 
         _table.Changed += () => { Save(); ShowScenario(); };
         _table.PlaySound += sound => AlertSound.Play(_volume.Value, Settings.SoundPath(sound), sound);
         _uses.Picked += PickProfile;
+        _bestText.Click += (_, _) => { if (_statsFolder == null) OpenSettings(); };
         _volume.Value = _settings.Volume;
         ShowVolume();
         _volume.Moved += () => { _settings.Volume = _volume.Value; ShowVolume(); };
@@ -186,19 +181,55 @@ public class MainForm : Form
         _tabs.Tag = wanted;
         _tabs.SuspendLayout();
         foreach (var old in _tabs.Controls.Cast<Control>().ToList()) old.Dispose();
-        foreach (var profile in _settings.Profiles)
+        var tabs = _settings.Profiles.Select(profile =>
         {
             var tab = new Tab(profile.Name, profile == _shown, profile == inUse && _playing != null);
             tab.Click += (_, _) => ShowProfile(profile);
-            _tips.SetToolTip(tab, tab.InUse ? "In use now" : "Not in use now. Click to see and edit it");
-            _tabs.Controls.Add(tab);
-        }
+            _tips.SetToolTip(tab, profile.Name + (tab.InUse ? "\nIn use now" : "\nNot in use now. Click to see and edit it"));
+            return tab;
+        }).ToList();
         var add = new Tab(NewProfile, false, false);
         add.Click += (_, _) => AddProfile();
+        var more = new Tab("More \u25BE", false, false);
+
+        int Width(Tab tab) => tab.WidthIn(this) + tab.Margin.Horizontal;
+        var always = new HashSet<int> { 0, _settings.Profiles.IndexOf(_shown), _settings.Profiles.IndexOf(inUse) };
+        var fit = TabsThatFit(tabs.Select(Width).ToList(), always, LogicalToDeviceUnits(ContentWidth) - Width(add), Width(more));
+        _tabs.Controls.AddRange(fit.Select(i => (Control)tabs[i]).ToArray());
+        var hidden = _settings.Profiles.Where((_, i) => !fit.Contains(i)).ToList();
+        foreach (var tab in tabs.Where((_, i) => !fit.Contains(i))) tab.Dispose();
+        if (hidden.Count == 0) more.Dispose();
+        else
+        {
+            more.Click += (_, _) =>
+            {
+                if ((DateTime.UtcNow - _moreClosed).TotalMilliseconds < 200) return; // the click that closed it
+                DropList.Open(_tabs, more.Bounds, hidden.Select(p => p.Name).ToList(), -1, i => ShowProfile(hidden[i]))
+                    .Closed += (_, _) => _moreClosed = DateTime.UtcNow;
+            };
+            _tips.SetToolTip(more, $"{hidden.Count} more profile{(hidden.Count == 1 ? "" : "s")}");
+            _tabs.Controls.Add(more);
+        }
         _tabs.Controls.Add(add);
         _tabs.ResumeLayout();
     }
 
+    /// <summary>Which tabs to show on one line, in order. The rest go in a list, whose own tab then needs room too.</summary>
+    /// <param name="always">Tabs that are shown whatever happens.</param>
+    public static List<int> TabsThatFit(IReadOnlyList<int> widths, IReadOnlySet<int> always, int room, int more)
+    {
+        var all = Enumerable.Range(0, widths.Count).ToList();
+        if (widths.Sum() <= room) return all;
+        room -= more + always.Sum(i => widths[i]);
+        var fit = always.ToList();
+        foreach (int i in all.Where(i => !always.Contains(i)))
+        {
+            if (widths[i] > room) break;
+            room -= widths[i];
+            fit.Add(i);
+        }
+        return fit.Order().ToList();
+    }
     void PickProfile()
     {
         if (_playing == null) return;
@@ -245,27 +276,37 @@ public class MainForm : Form
 
     static string Scenarios(int count) => count == 1 ? "1 scenario" : $"{count} scenarios";
 
-    // ---- Export and import
+    // ---- Settings
+
+    void OpenSettings()
+    {
+        using var dialog = new SettingsDialog(() => (_statsFolder == null ? null : Path.GetDirectoryName(_statsFolder), _settings.GameFolder != null),
+            ChooseFolder, () => { _settings.GameFolder = null; Save(); FindStats(); ShowScenario(); }, ExportAll, ImportAll);
+        _front = dialog;
+        try { dialog.ShowDialog(this); }
+        finally { _front = this; }
+    }
 
     const string ExportFilter = "SweatKVK settings|*.zip";
 
-    void ExportAll()
+    bool ExportAll()
     {
         using var dialog = new SaveFileDialog { Filter = ExportFilter, FileName = "SweatKVK settings.zip" };
-        if (dialog.ShowDialog(this) != DialogResult.OK) return;
-        try { _settings.Export(dialog.FileName); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { MessageBox.Show(this, "Couldn't export: " + e.Message, Text); }
+        if (dialog.ShowDialog(_front) != DialogResult.OK) return false;
+        try { _settings.Export(dialog.FileName); return true; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { MessageBox.Show(_front, "Couldn't export: " + e.Message, Text); return false; }
     }
 
-    void ImportAll()
+    bool ImportAll()
     {
         using var dialog = new OpenFileDialog { Filter = ExportFilter };
-        if (dialog.ShowDialog(this) != DialogResult.OK) return;
-        if (MessageBox.Show(this, "This replaces all your current triggers and profiles.", Text, MessageBoxButtons.OKCancel) != DialogResult.OK) return;
-        try { Use(Settings.Import(dialog.FileName)); }
+        if (dialog.ShowDialog(_front) != DialogResult.OK) return false;
+        if (MessageBox.Show(_front, "This replaces all your current triggers and profiles.", Text, MessageBoxButtons.OKCancel) != DialogResult.OK) return false;
+        try { Use(Settings.Import(dialog.FileName)); return true; }
         catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or System.Text.Json.JsonException)
         {
-            MessageBox.Show(this, "Couldn't import that file: " + e.Message, Text);
+            MessageBox.Show(_front, "Couldn't import that file: " + e.Message, Text);
+            return false;
         }
     }
 
@@ -285,15 +326,16 @@ public class MainForm : Form
     void ChooseFolder()
     {
         using var dialog = new FolderBrowserDialog { Description = "Choose the FPSAimTrainer folder", UseDescriptionForTitle = true };
-        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        if (dialog.ShowDialog(_front) != DialogResult.OK) return;
         if (StatsHistory.StatsIn(dialog.SelectedPath) == null)
         {
-            MessageBox.Show(this, "That isn't the KovaaK's folder. In Steam, right-click KovaaK's > Manage > Browse local files to see where it is.", Text);
+            MessageBox.Show(_front, "That isn't the KovaaK's folder. In Steam, right-click KovaaK's > Manage > Browse local files to see where it is.", Text);
             return;
         }
         _settings.GameFolder = dialog.SelectedPath;
         Save();
         FindStats();
+        ShowScenario();
     }
 
     void FindStats()
@@ -301,10 +343,6 @@ public class MainForm : Form
         // A folder picked on another PC may not exist on this one.
         var picked = _settings.GameFolder;
         _statsFolder = (picked == null ? null : StatsHistory.StatsIn(picked)) ?? StatsHistory.FindFolder();
-        _folder.Text = _statsFolder != null ? Path.GetDirectoryName(_statsFolder) : "Not found. Needed for % of best";
-        _folder.ForeColor = _statsFolder != null ? Theme.Muted : Theme.Orange;
-        _tips.SetToolTip(_folder, _folder.Text);
-        _auto.Visible = picked != null; // already automatic otherwise
         _reload = true;
     }
 
@@ -350,7 +388,7 @@ public class MainForm : Form
         var inUse = _settings.ProfileFor(_playing);
         _scenario.Text = _playing ?? "No scenario detected yet";
         _bestText.Text = _playing == null ? "% of best is off until there is one"
-            : _statsFolder == null ? "Game folder not found, so % of best is off"
+            : _statsFolder == null ? "Game folder not found, so % of best is off. Click to choose it"
             : _finding && _best == null ? "Looking up your best..."
             : _guessed && _best == null ? "Guessed from your last run. % of best starts after your next one"
             : _best == null ? "No finished runs here yet. % of best starts after your first one"
@@ -358,6 +396,8 @@ public class MainForm : Form
                 + string.Concat(inUse.Triggers.Where(t => t.Metric == Metric.SpmPercentOfBest).Select(t => t.Value).Distinct().Where(p => p != 100).Take(3)
                     .Select(p => $"  \u00B7  {p:0.###}% is {_best * p / 100:N0}"))
                 + (_guessed ? "  \u00B7  scenario guessed from your last run" : "");
+        bool noFolder = _playing != null && _statsFolder == null;
+        (_bestText.ForeColor, _bestText.Cursor) = noFolder ? (Theme.Orange, Cursors.Hand) : (Theme.Muted, Cursors.Default);
         _tips.SetToolTip(_scenario, _scenario.Text);
         _tips.SetToolTip(_bestText, _bestText.Text);
 
@@ -375,6 +415,9 @@ public class MainForm : Form
         _about.ForeColor = never ? Theme.Red : Theme.Muted;
         _tips.SetToolTip(_about, users.Count > 0 ? string.Join("\n", users) : _about.Text);
     }
+
+    // ---- Watching the screen
+
     async Task WatchAsync(CancellationToken stop)
     {
         try

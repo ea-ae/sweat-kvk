@@ -24,7 +24,7 @@ built-in text recognition. So KovaaK's and Windows both need to be in English.
 - **% of best:** compares with your best SPM ever in the scenario you're playing.
 - **Profiles:** different triggers for different scenarios. Pick one next to the scenario's name and it's remembered.
 
-Settings save by themselves and stay when you update. **Export all** puts them in one file, for a backup or a friend.
+Settings save by themselves and stay when you update. **Export all**, behind the gear, puts them in one file, for a backup or a friend.
 
 It just reads the session stats on your screen and KovaaK's own saved files. It doesn't touch the game.
 

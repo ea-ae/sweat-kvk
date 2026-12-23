@@ -279,9 +279,12 @@ sealed class Tab : Control
     {
         base.OnParentChanged(e);
         if (Parent == null) return;
-        int text = Math.Min(TextRenderer.MeasureText(Text, Font).Width, LogicalToDeviceUnits(230));
-        Size = new Size(text + LogicalToDeviceUnits(InUse ? 38 : 24), LogicalToDeviceUnits(34));
+        Size = new Size(WidthIn(Parent), LogicalToDeviceUnits(34));
     }
+
+    /// <summary>How wide it is in a window. Long names are cut off.</summary>
+    public int WidthIn(Control owner) => Math.Min(TextRenderer.MeasureText(Text, owner.Font).Width, owner.LogicalToDeviceUnits(210))
+        + owner.LogicalToDeviceUnits(InUse ? 38 : 24);
 
     protected override void OnPaint(PaintEventArgs e)
     {
@@ -304,6 +307,37 @@ sealed class Tab : Control
     protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
     protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
     protected override void OnKeyDown(KeyEventArgs e) { base.OnKeyDown(e); if (e.KeyCode is Keys.Enter or Keys.Space) OnClick(EventArgs.Empty); }
+}
+
+/// <summary>Opens the settings.</summary>
+sealed class GearButton : Control
+{
+    readonly Font _icons = new("Segoe MDL2 Assets", 12f); // part of Windows 10 and 11
+    bool _hot;
+
+    public GearButton()
+    {
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.Selectable, true);
+        TabStop = true;
+        AccessibleRole = AccessibleRole.PushButton;
+        AccessibleName = "Settings";
+        Cursor = Cursors.Hand;
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        e.Graphics.Clear(Parent?.BackColor ?? Theme.Back);
+        if (_hot || Focused) Draw.Fill(e.Graphics, ClientRectangle, LogicalToDeviceUnits(4), Theme.Field, Focused ? Theme.Accent : null);
+        TextRenderer.DrawText(e.Graphics, "\uE713", _icons, ClientRectangle, _hot ? Theme.Text : Theme.Muted,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); _hot = true; Invalidate(); }
+    protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); _hot = false; Invalidate(); }
+    protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
+    protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
+    protected override void OnKeyDown(KeyEventArgs e) { base.OnKeyDown(e); if (e.KeyCode is Keys.Enter or Keys.Space) OnClick(EventArgs.Empty); }
+    protected override void Dispose(bool disposing) { if (disposing) _icons.Dispose(); base.Dispose(disposing); }
 }
 
 /// <summary>Asks for a profile's name.</summary>
