@@ -17,7 +17,7 @@ public class TriggerTable : DataGridView
     };
     static readonly string[] Sides = { "below", "above" };
     public const string WholeRun = "run end";
-    const string ChooseFile = "Choose a file...";
+    const string ChooseFile = "Custom file...";
 
     public const int On = 0, When = 1, Is = 2, Value = 3, After = 4, Before = 5, Sound = 6, Play = 7, More = 8, Gap = 9, Delete = 10;
 
@@ -54,18 +54,18 @@ public class TriggerTable : DataGridView
         DefaultCellStyle = new() { BackColor = Theme.Panel, ForeColor = Theme.Text, SelectionBackColor = Theme.Panel, SelectionForeColor = Theme.Text };
 
         Columns.Add(new DataGridViewCheckBoxColumn { HeaderText = "On", FillWeight = 34 });
-        foreach (var (name, weight) in new[] { ("When", 134), ("Is", 76), ("Value", 62), ("From", 62), ("Until", 70), ("Sound", 150), ("", 32), ("", 32), ("", 12), ("", 34) })
-            Columns.Add(new DataGridViewTextBoxColumn { CellTemplate = new FieldCell(), HeaderText = name, FillWeight = weight, ReadOnly = name is "When" or "Is" or "Sound" or "" });
+        foreach (var (name, weight) in new[] { ("Metric", 134), ("Condition", 76), ("Value", 62), ("Start", 62), ("End", 70), ("Sound", 150), ("", 32), ("", 32), ("", 12), ("", 34) })
+            Columns.Add(new DataGridViewTextBoxColumn { CellTemplate = new FieldCell(), HeaderText = name, FillWeight = weight, ReadOnly = name is "Metric" or "Condition" or "Sound" or "" });
         foreach (DataGridViewColumn column in Columns)
         {
             column.SortMode = DataGridViewColumnSortMode.NotSortable;
             column.HeaderCell.Style.Padding = new Padding(column.Index == On ? 0 : 4, 0, 0, 0);
         }
-        Columns[After].ToolTipText = "Seconds into the run from which it can play";
-        Columns[Before].ToolTipText = "Seconds into the run after which it no longer plays. Leave empty for the whole run";
-        Columns[Play].ToolTipText = "Hear the sound";
-        Columns[More].ToolTipText = "All settings of this trigger: repeating, pitch, volume and more";
-        Columns[Delete].ToolTipText = "Delete this trigger";
+        Columns[After].ToolTipText = "Run time in seconds";
+        Columns[Before].ToolTipText = "Run time in seconds. Empty: end of run";
+        Columns[Play].ToolTipText = "Preview";
+        Columns[More].ToolTipText = "Trigger settings";
+        Columns[Delete].ToolTipText = "Delete";
         ShowCellToolTips = true;
     }
 
@@ -435,7 +435,7 @@ public class TriggerTable : DataGridView
     {
         base.OnPaint(e);
         if (RowCount > 0) return;
-        TextRenderer.DrawText(e.Graphics, "No triggers yet, so nothing will play. Add one below.", Font, ClientRectangle, Theme.Muted,
+        TextRenderer.DrawText(e.Graphics, "No triggers", Font, ClientRectangle, Theme.Muted,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
     }
 

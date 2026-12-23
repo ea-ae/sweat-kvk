@@ -14,6 +14,7 @@ sealed class SettingsDialog : SectionDialog
         Func<Settings> current)
         : base("Settings", TextWidth)
     {
+        Action ShowKeys = null!; // the profiles are others after an import
         Page("General");
         var folder = Theme.Label();
         (folder.AutoSize, folder.AutoEllipsis, folder.Size, folder.Margin) = (false, true, new Size(TextWidth, 22), new Padding(0, 0, 0, 4));
@@ -21,51 +22,63 @@ sealed class SettingsDialog : SectionDialog
         void ShowFolder()
         {
             var (path, picked) = gameFolder();
-            folder.Text = path ?? "Not found. Choose the FPSAimTrainer folder";
+            folder.Text = path ?? "Not found";
             folder.ForeColor = path != null ? Theme.Text : Theme.Orange;
             Tips.SetToolTip(folder, folder.Text);
             automatic.Visible = picked; // already automatic otherwise
         }
-        automatic = Theme.Button("Find automatically", () => { findAutomatically(); ShowFolder(); });
-        Section("Game folder", "Where KovaaK's keeps your runs. Used for % of best.",
+        automatic = Theme.Button("Auto-detect", () => { findAutomatically(); ShowFolder(); });
+        Section("Game folder", "FPSAimTrainer folder, used for % of best.",
             folder, Line(Theme.Button("Change...", () => { choose(); ShowFolder(); }), automatic));
         ShowFolder();
 
         var done = Theme.Label("", Theme.Green);
-        Section("Backup", "Your triggers, profiles, volume and own sounds in one file, for a backup or a friend.",
-            Line(Theme.Button("Export all...", () => { if (export()) done.Text = "Exported"; }),
-                Theme.Button("Import...", () => { if (import()) done.Text = "Imported"; }), done));
+        Section("Backup", "Triggers, profiles, volume and custom sounds in one file.",
+            Line(Theme.Button("Export...", () => { if (export()) done.Text = "Exported"; }),
+                Theme.Button("Import...", () => { if (import()) { done.Text = "Imported"; ShowKeys(); } }), done));
 
         Page("Keybinds");
         var note = Theme.Label("", Theme.Orange);
-        // Gives a reason not to take the key, or null after taking it.
-        string? Take(Hotkey? key, string? other, Action<string?> set)
-        {
-            if (key is { } wanted)
-            {
-                if (wanted.ToString() == other) return "The other keybind already uses that";
-                if (!Hotkeys.IsFree(Handle, wanted)) return "Another program already uses that";
-            }
-            set(key?.ToString());
-            return null;
-        }
-        Control Bind(string name, Func<string?> get, Func<string?> other, Action<string?> set)
+        Control Bind(string name, string? now, Profile? profile, Action<string?> set)
         {
             var label = Theme.Label(name);
-            (label.AutoSize, label.Size, label.TextAlign) = (false, new Size(230, 26), ContentAlignment.MiddleLeft);
-            var box = new KeyBox(Hotkey.Parse(get()), key => Take(key, other(), set), text => note.Text = text)
+            (label.AutoSize, label.AutoEllipsis, label.Size, label.TextAlign) = (false, true, new Size(230, 26), ContentAlignment.MiddleLeft);
+            // Gives a reason not to take the key, or null after taking it.
+            string? Take(Hotkey? key)
+            {
+                if (key is { } wanted)
+                {
+                    if (current().UserOf(wanted, profile) is { } user) return $"Already used by: {user}";
+                    if (!Hotkeys.IsFree(Handle, wanted)) return "Used by another program";
+                }
+                set(key?.ToString());
+                return null;
+            }
+            var box = new KeyBox(Hotkey.Parse(now), Take, text => note.Text = text)
                 { Size = new Size(150, 30), Margin = new Padding(0, 3, 8, 3), Anchor = AnchorStyles.Left, AccessibleName = name };
             return Line(label, box, Theme.Button("Clear", box.Clear));
         }
-        Section("Keybinds", "Only work while KovaaK's is in front, so other programs and games keep their keys. A voice says what changed.",
-            Bind("Alerts on or off", () => current().AlertsKey, () => current().ProfileKey, key => current().AlertsKey = key),
-            Bind("Next profile for this scenario", () => current().ProfileKey, () => current().AlertsKey, key => current().ProfileKey = key),
-            note);
-
+        var keys = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.TopDown, WrapContents = false, Margin = Padding.Empty,
+            AutoSize = true, AutoScroll = true, MinimumSize = new Size(TextWidth, 0), MaximumSize = new Size(TextWidth, 190), // scrolls with many profiles
+        };
+        DropList.DarkScrollBar(keys);
+        ShowKeys = () =>
+        {
+            foreach (var old in keys.Controls.Cast<Control>().ToList()) old.Dispose();
+            var rows = current().Profiles.Select(p => Bind("Profile: " + p.Name, p.Key, p, key => p.Key = key))
+                .Prepend(Bind("Toggle alerts", current().AlertsKey, null, key => current().AlertsKey = key)).ToArray();
+            if (IsHandleCreated) foreach (var row in rows) row.Scale(new SizeF(DeviceDpi / 96f, DeviceDpi / 96f)); // the window has done so with the others
+            keys.Controls.AddRange(rows);
+        };
+        ShowKeys();
+        Section("Keybinds", "Active only while KovaaK's is focused. Profile keys apply to the current scenario.",
+            keys, note);
         Page("About");
         var version = typeof(SettingsDialog).Assembly.GetName().Version!;
         Section($"SweatKVK {version.ToString(3)}", "Free and open source, under the AGPL-3.0 license. Not affiliated with KovaaK's.",
-            Line(Link("Latest version", "/releases/latest"), Link("GitHub", ""), Link("License", "/blob/master/LICENSE"), Link("Report a problem", "/issues")));
+            Line(Link("Releases", "/releases/latest"), Link("GitHub", ""), Link("License", "/blob/master/LICENSE"), Link("Report issue", "/issues")));
 
         AddClose();
     }

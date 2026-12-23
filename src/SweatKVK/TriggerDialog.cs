@@ -15,9 +15,9 @@ sealed class TriggerDialog : SectionDialog
     {
         (_trigger, _changed) = (trigger, changed);
 
-        var hold = Slide("Holds for", 1, 15, 1, () => trigger.HoldFor, v => trigger.HoldFor = v, v => $"{v} s", "How long it has to stay that way before the sound plays");
-        var every = Slide("Every", 5, 60, 5, () => trigger.RepeatEvery ?? UsualRepeat, v => trigger.RepeatEvery = v, v => $"{v} s", "Counted from the last time it played");
-        var plays = new SelectBox { Size = new Size(240, 30), Margin = new Padding(0, 3, 8, 3), Anchor = AnchorStyles.Left, AccessibleName = "Plays" };
+        var hold = Slide("Hold time", 1, 15, 1, () => trigger.HoldFor, v => trigger.HoldFor = v, v => $"{v} s", "Minimum time the condition must hold");
+        var every = Slide("Interval", 5, 60, 5, () => trigger.RepeatEvery ?? UsualRepeat, v => trigger.RepeatEvery = v, v => $"{v} s", "Time between repeats");
+        var plays = new SelectBox { Size = new Size(240, 30), Margin = new Padding(0, 3, 8, 3), Anchor = AnchorStyles.Left, AccessibleName = "Repeat" };
         plays.Picked += () =>
         {
             Commit();
@@ -26,19 +26,19 @@ sealed class TriggerDialog : SectionDialog
         };
         _refreshes.Add(() =>
         {
-            plays.SetItems(new[] { "Once per run", "Again and again while it holds", "On a loop while it holds" }, trigger.Loop ? 2 : trigger.RepeatEvery != null ? 1 : 0);
+            plays.SetItems(new[] { "Off", "Interval", "Loop" }, trigger.Loop ? 2 : trigger.RepeatEvery != null ? 1 : 0);
             every.Visible = plays.Index == 1;
         });
-        Section("When it plays", "",
+        Section("Condition", "",
             Line(List(TriggerTable.When, 170), List(TriggerTable.Is, 90), Box(TriggerTable.Value)),
-            Line(Caption("From"), Box(TriggerTable.After), Caption("Until", 44), Box(TriggerTable.Before)),
-            hold, Line(Caption("Plays"), plays), every);
+            Line(Caption("Start"), Box(TriggerTable.After), Caption("End", 44), Box(TriggerTable.Before)),
+            hold, Line(Caption("Repeat"), plays), every);
 
-        var say = Input("What the voice says", 290, () => trigger.Say, text => { if (text.Trim() != "") trigger.Say = text.Trim(); });
+        var say = Input("Text", 290, () => trigger.Say, text => { if (text.Trim() != "") trigger.Say = text.Trim(); });
         say.MaxLength = 100;
-        var voice = Line(Caption("Says"), say);
-        var pitch = Slide("Pitch", -12, 12, 1, () => trigger.Pitch, v => trigger.Pitch = v, v => v == 0 ? "normal" : v.ToString("+0;-0"), "Higher is also quicker", play);
-        var times = Slide("Times", 1, 10, 1, () => trigger.Times, v => trigger.Times = v, v => $"{v}\u00D7", "How often the sound plays in a row", play);
+        var voice = Line(Caption("Text"), say);
+        var pitch = Slide("Pitch", -12, 12, 1, () => trigger.Pitch, v => trigger.Pitch = v, v => v == 0 ? "normal" : v.ToString("+0;-0"), "Also changes speed", play);
+        var times = Slide("Count", 1, 10, 1, () => trigger.Times, v => trigger.Times = v, v => $"{v}\u00D7", "Plays in a row", play);
         _refreshes.Add(() =>
         {
             times.Visible = !(trigger.Loop && AlertSound.IsFile(trigger)); // goes round anyway
@@ -46,9 +46,9 @@ sealed class TriggerDialog : SectionDialog
             pitch.Visible = AlertSound.IsBuiltIn(trigger.Sound); // files play as they are
         });
         Section("Sound", "",
-            Line(List(TriggerTable.Sound, 200), Theme.Button("\u25B6  Hear it", () => { Commit(); play(); })),
+            Line(List(TriggerTable.Sound, 200), Theme.Button("\u25B6  Preview", () => { Commit(); play(); })),
             voice, pitch, times,
-            Slide("Volume", 0, 100, 5, () => trigger.Volume, v => trigger.Volume = v, v => $"{v}%", "A part of the main volume", play));
+            Slide("Volume", 0, 100, 5, () => trigger.Volume, v => trigger.Volume = v, v => $"{v}%", "Relative to main volume", play));
 
         AddClose();
         ShowAll();
@@ -86,7 +86,7 @@ sealed class TriggerDialog : SectionDialog
 
     SelectBox List(int column, int width)
     {
-        var box = new SelectBox { Size = new Size(width, 30), Margin = new Padding(0, 3, 8, 3), Anchor = AnchorStyles.Left, AccessibleName = column == TriggerTable.When ? "Value to watch" : column == TriggerTable.Is ? "Below or above" : "Sound" };
+        var box = new SelectBox { Size = new Size(width, 30), Margin = new Padding(0, 3, 8, 3), Anchor = AnchorStyles.Left, AccessibleName = column == TriggerTable.When ? "Metric" : column == TriggerTable.Is ? "Condition" : "Sound" };
         void Show()
         {
             var (items, selected) = TriggerTable.Choices(_trigger, column);
@@ -107,7 +107,7 @@ sealed class TriggerDialog : SectionDialog
     /// <summary>Raised when another sound was picked.</summary>
     public event Action? Heard;
 
-    TextBox Box(int column) => Input(column == TriggerTable.Value ? "Value" : column == TriggerTable.After ? "From" : "Until", 80,
+    TextBox Box(int column) => Input(column == TriggerTable.Value ? "Value" : column == TriggerTable.After ? "Start" : "End", 80,
         () => TriggerTable.Shown(_trigger, column) is { Placeholder: false } shown ? shown.Text : "", text => TriggerTable.Type(_trigger, column, text),
         column == TriggerTable.Before ? TriggerTable.WholeRun : "");
 

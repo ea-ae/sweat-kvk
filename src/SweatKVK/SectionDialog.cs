@@ -35,9 +35,21 @@ abstract class SectionDialog : Form
         _pages.Add((tab, page));
     }
 
+    protected override void OnLoad(EventArgs e)
+    {
+        // Every page gets the size of the largest, so that switching never resizes the window. Only now are the sizes final.
+        var sizes = _pages.Select(p => p.Page.GetPreferredSize(Size.Empty)).ToList();
+        foreach (var (_, page) in _pages) page.MinimumSize = new Size(sizes.Max(s => s.Width), sizes.Max(s => s.Height));
+        base.OnLoad(e);
+    }
+
     void ShowPage(Tab shown)
     {
-        foreach (var (tab, page) in _pages) (tab.Selected, page.Visible) = (tab == shown, tab == shown);
+        // The new page appears over the old one before that goes, so the window has no reason to resize or flash.
+        var next = _pages.First(p => p.Tab == shown).Page;
+        next.Visible = true;
+        next.BringToFront();
+        foreach (var (tab, page) in _pages) (tab.Selected, page.Visible) = (tab == shown, page == next);
     }
 
     protected void Section(string title, string explanation, params Control[] controls)
@@ -76,9 +88,9 @@ abstract class SectionDialog : Form
             var tabs = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = Padding.Empty };
             tabs.Controls.AddRange(_pages.Select(p => (Control)p.Tab).ToArray());
             _rows.Controls.Add(tabs);
-            _rows.Controls.AddRange(_pages.Select(p => (Control)p.Page).ToArray());
-            int tallest = _pages.Max(p => p.Page.GetPreferredSize(Size.Empty).Height);
-            foreach (var (_, page) in _pages) page.MinimumSize = new Size(0, tallest); // the window keeps its size
+            var stack = new Panel { AutoSize = true, Margin = Padding.Empty };
+            stack.Controls.AddRange(_pages.Select(p => (Control)p.Page).ToArray());
+            _rows.Controls.Add(stack);
             ShowPage(_pages[0].Tab);
         }
         var close = Theme.Button("Close", Close);

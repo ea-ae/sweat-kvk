@@ -439,14 +439,31 @@ public class SettingsTests
     }
 
     [Fact]
-    public void NextProfileGoesRound()
+    public void ProfilesHaveTheirOwnKeys()
     {
-        var settings = new Settings();
-        settings.AddCopy(settings.Default, "B");
-        Assert.Equal(new[] { "B", "Default", "B" }, Enumerable.Range(0, 3).Select(_ => settings.AssignNext("x").Name));
-        Assert.Equal("Default", settings.ProfileFor("y").Name);
+        var settings = new Settings { AlertsKey = "Ctrl+F1" };
+        settings.Default.Key = "Ctrl+F2";
+        var copy = settings.AddCopy(settings.Default, "B");
+        Assert.Null(copy.Key); // two can't share one
+
+        Hotkey first = Hotkey.Parse("Ctrl+F1")!.Value, second = Hotkey.Parse("Ctrl+F2")!.Value;
+        Assert.Equal("Toggle alerts", settings.UserOf(first, copy));
+        Assert.Null(settings.UserOf(first, null));
+        Assert.Equal("Default", settings.UserOf(second, copy));
+        Assert.Equal("Default", settings.UserOf(second, null));
+        Assert.Null(settings.UserOf(second, settings.Default));
     }
 
+    [Fact]
+    public void ImportingKeepsThisPcsKeys()
+    {
+        var mine = new Settings { AlertsKey = "F1" };
+        mine.Default.Key = "F2";
+        var imported = new Settings { AlertsKey = "F7" };
+        imported.AddCopy(imported.Default, "Theirs").Key = "F8";
+        imported.KeepKeys(mine);
+        Assert.Equal(("F1", "F2", null), (imported.AlertsKey, imported.Default.Key, imported.Profiles[1].Key));
+    }
     [Theory]
     [InlineData("{}")]
     [InlineData("{\"Profiles\":[]}")]

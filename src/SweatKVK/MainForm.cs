@@ -14,7 +14,7 @@ public class MainForm : Form
     readonly Toggle _enabled = new() { Text = "Alerts on", AutoSize = true, Margin = new Padding(0, 2, 18, 2), Anchor = AnchorStyles.Left };
     readonly Label _dot = Theme.Label("\u25CF");
     readonly Label _status = Theme.Label("Starting...");
-    readonly Label _scenario = Theme.Label("Looking for the scenario...");
+    readonly Label _scenario = Theme.Label("Detecting scenario...");
     readonly Label _bestText = Theme.Label(color: Theme.Muted);
     readonly SelectBox _uses = new() { AccessibleName = "Profile for this scenario", Size = new Size(210, 30), Anchor = AnchorStyles.Right };
     readonly FlowLayoutPanel _tabs = new() { AutoSize = true, WrapContents = false, Margin = new Padding(0, 12, 0, 0) };
@@ -191,7 +191,7 @@ public class MainForm : Form
         {
             var tab = new Tab(profile.Name, profile == _shown, profile == inUse && _playing != null);
             tab.Click += (_, _) => ShowProfile(profile);
-            _tips.SetToolTip(tab, profile.Name + (tab.InUse ? "\nIn use now" : "\nNot in use now. Click to see and edit it"));
+            _tips.SetToolTip(tab, profile.Name + (tab.InUse ? "\nActive" : "\nInactive"));
             return tab;
         }).ToList();
         var add = new Tab(NewProfile, false, false);
@@ -249,7 +249,7 @@ public class MainForm : Form
     void AddProfile()
     {
         var name = _playing != null && _settings.Find(_playing) == null ? _playing : "";
-        using var dialog = new ProfileDialog("New profile", $"Starts as a copy of {_shown.Name}.", name, "Create", _playing, n => _settings.Find(n) == null);
+        using var dialog = new ProfileDialog("New profile", $"Copy of {_shown.Name}", name, "Create", _playing, n => _settings.Find(n) == null);
         if (dialog.ShowDialog(this) == DialogResult.OK)
         {
             var profile = _settings.AddCopy(_shown, dialog.ProfileName);
@@ -296,9 +296,11 @@ public class MainForm : Form
             _enabled.Checked = !_enabled.Checked;
             Say(_enabled.Text);
         }
-        else if (key == 1 && _playing != null)
+        else if (key > 0 && key <= _settings.Profiles.Count)
         {
-            var profile = _settings.AssignNext(_playing);
+            if (_playing == null) { Say("No scenario detected"); return; }
+            var profile = _settings.Profiles[key - 1];
+            _settings.Assign(_playing, profile);
             Save();
             ShowProfile(profile);
             Say(profile.Name);
@@ -306,7 +308,8 @@ public class MainForm : Form
     }
 
     /// <summary>Claims the keybinds while the game is in front and gives them back otherwise.</summary>
-    void ClaimKeys(bool playing) => _hotkeys.Claim(Handle, playing ? Hotkey.Parse(_settings.AlertsKey) : null, playing ? Hotkey.Parse(_settings.ProfileKey) : null);
+    void ClaimKeys(bool playing) => _hotkeys.Claim(Handle, playing
+        ? _settings.Profiles.Select(p => p.Key).Prepend(_settings.AlertsKey).Select(Hotkey.Parse).ToList() : Array.Empty<Hotkey?>());
 
     void Play(Trigger trigger) => _ = AlertSound.PlayAsync(_volume.Value, trigger);
 
@@ -354,7 +357,8 @@ public class MainForm : Form
     void Use(Settings imported)
     {
         // These belong to this PC.
-        (imported.GameFolder, imported.AlertsKey, imported.ProfileKey) = (_settings.GameFolder, _settings.AlertsKey, _settings.ProfileKey);
+        imported.GameFolder = _settings.GameFolder;
+        imported.KeepKeys(_settings);
         _settings = imported;
         _tabs.Tag = null; // the tabs belong to the old profiles
         _volume.Value = imported.Volume;
@@ -428,16 +432,16 @@ public class MainForm : Form
     void ShowScenario()
     {
         var inUse = _settings.ProfileFor(_playing);
-        _scenario.Text = _playing ?? "No scenario detected yet";
-        _bestText.Text = _playing == null ? "% of best is off until there is one"
-            : _statsFolder == null ? "Game folder not found, so % of best is off. Click to choose it"
-            : _finding && _best == null ? "Looking up your best..."
-            : _guessed && _best == null ? "Guessed from your last run. % of best starts after your next one"
-            : _best == null ? "No finished runs here yet. % of best starts after your first one"
-            : $"Your best: {_best:N0} SPM"
+        _scenario.Text = _playing ?? "No scenario detected";
+        _bestText.Text = _playing == null ? "% of best unavailable"
+            : _statsFolder == null ? "Game folder not found. Click to select"
+            : _finding && _best == null ? "Loading best SPM..."
+            : _guessed && _best == null ? "Detected from last run. % of best available after next run"
+            : _best == null ? "No runs yet. % of best available after first run"
+            : $"Best: {_best:N0} SPM"
                 + string.Concat(inUse.Triggers.Where(t => t.Metric == Metric.SpmPercentOfBest).Select(t => t.Value).Distinct().Where(p => p != 100).Take(3)
                     .Select(p => $"  \u00B7  {p:0.###}% is {_best * p / 100:N0}"))
-                + (_guessed ? "  \u00B7  scenario guessed from your last run" : "");
+                + (_guessed ? "  \u00B7  detected from last run" : "");
         bool noFolder = _playing != null && _statsFolder == null;
         (_bestText.ForeColor, _bestText.Cursor) = noFolder ? (Theme.Orange, Cursors.Hand) : (Theme.Muted, Cursors.Default);
         _tips.SetToolTip(_scenario, _scenario.Text);
@@ -451,9 +455,9 @@ public class MainForm : Form
         var users = _settings.ScenariosUsing(_shown);
         _rename.Visible = _delete.Visible = !isDefault;
         bool never = _shown.Triggers.Any(t => t.Enabled && t.NeverPlays);
-        _about.Text = never ? "The red trigger never plays: Until has to be later than From"
-            : isDefault ? "Used by every scenario without its own profile"
-            : users.Count == 0 ? "Not used by any scenario yet" : $"Used by {Scenarios(users.Count)}";
+        _about.Text = never ? "Invalid trigger: End must be after Start"
+            : isDefault ? "Default for all scenarios"
+            : users.Count == 0 ? "Not assigned" : $"Used by {Scenarios(users.Count)}";
         _about.ForeColor = never ? Theme.Red : Theme.Muted;
         _tips.SetToolTip(_about, users.Count > 0 ? string.Join("\n", users) : _about.Text);
     }
@@ -508,11 +512,11 @@ public class MainForm : Form
                         // Off means off: nothing is captured, and runs are tracked afresh once back on.
                         monitor = new RunMonitor();
                         panel = null;
-                        ShowStatus(Theme.Muted, "The screen isn't being read");
+                        ShowStatus(Theme.Muted, "Alerts disabled");
                     }
                     else if (kovaaks.Count == 0)
                     {
-                        ShowStatus(Theme.Muted, "Waiting for KovaaK's to start");
+                        ShowStatus(Theme.Muted, "Waiting for KovaaK's");
                         wait = 1000;
                     }
                     else if (GameScreen.ActiveArea(kovaaks) is not { } game)
@@ -533,7 +537,7 @@ public class MainForm : Form
                         if (panel == null)
                         {
                             _missing = true;
-                            if (black) ShowStatus(Theme.Red, "Can't see the game. Set KovaaK's to borderless or windowed fullscreen");
+                            if (black) ShowStatus(Theme.Red, "No game image. Use borderless or windowed fullscreen");
                             else ShowWithoutSpm(clock.Elapsed.TotalSeconds); // perhaps only a menu
                             wait = 1000;
                         }
@@ -568,7 +572,7 @@ public class MainForm : Form
                                     _found = $"SPM found: {spm:N0}"
                                         + (reading.Accuracy is { } accuracy ? $" \u00B7 accuracy {accuracy:N1}%" : "") + (monitor.RunSeconds is { } run
                                         ? $" \u00B7 {run}s into run{(monitor.Fired > 0 ? $" \u00B7 {monitor.Fired} triggered" : "")}"
-                                        : " \u00B7 waiting for the next run to start");
+                                        : " \u00B7 waiting for next run");
                                     ShowStatus(Theme.Green, _found);
                                 }
                             }

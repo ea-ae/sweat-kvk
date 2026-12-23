@@ -74,6 +74,8 @@ sealed class DropList : ToolStripDropDown
 {
     [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)] static extern int SetWindowTheme(IntPtr window, string app, string? ids);
 
+    public static void DarkScrollBar(Control control) => control.HandleCreated += (_, _) => _ = SetWindowTheme(control.Handle, "DarkMode_Explorer", null);
+
     /// <param name="field">Where the box is, within its owner.</param>
     public static DropList Open(Control owner, Rectangle field, IReadOnlyList<string> items, int selected, Action<int> picked)
     {
@@ -86,7 +88,7 @@ sealed class DropList : ToolStripDropDown
         list.Items.AddRange(items.ToArray<object>());
         int widest = items.Count == 0 ? 0 : items.Max(i => TextRenderer.MeasureText(i, owner.Font).Width) + owner.LogicalToDeviceUnits(36);
         list.Size = new Size(Math.Max(field.Width - 2, widest), row * Math.Clamp(items.Count, 1, 12));
-        list.HandleCreated += (_, _) => _ = SetWindowTheme(list.Handle, "DarkMode_Explorer", null); // dark scroll bar
+        DarkScrollBar(list);
 
         var host = new ToolStripControlHost(list) { Margin = Padding.Empty, Padding = Padding.Empty, AutoSize = false, Size = list.Size };
         var drop = new DropList { Padding = new Padding(1), BackColor = Theme.Border, DropShadowEnabled = true, AutoSize = true };
@@ -280,7 +282,7 @@ sealed class Tab : Control
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.Selectable, true);
         TabStop = true;
         AccessibleRole = AccessibleRole.PageTab;
-        AccessibleName = inUse ? $"{name}, in use now" : name;
+        AccessibleName = inUse ? $"{name}, active" : name;
         Cursor = Cursors.Hand;
         Margin = new Padding(0, 0, 2, 0);
     }
@@ -376,7 +378,7 @@ sealed class ProfileDialog : Form
 
         var ok = Theme.Button(action, () => DialogResult = DialogResult.OK);
         var cancel = Theme.Button("Cancel", () => DialogResult = DialogResult.Cancel);
-        var taken = Theme.Label("There is already a profile with that name", Theme.Orange);
+        var taken = Theme.Label("Name already in use", Theme.Orange);
         void Check()
         {
             bool unique = free(ProfileName);
@@ -392,7 +394,7 @@ sealed class ProfileDialog : Form
         rows.Controls.Add(_name);
         rows.Controls.Add(taken);
         if (explanation != "") rows.Controls.Add(Theme.Label(explanation, Theme.Muted));
-        if (scenario != null) { _use.Text = $"Use it for {scenario}"; rows.Controls.Add(_use); }
+        if (scenario != null) { _use.Text = $"Assign to {scenario}"; rows.Controls.Add(_use); }
         var buttons = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 10, 0, 0) };
         buttons.Controls.AddRange(new Control[] { ok, cancel });
         rows.Controls.Add(buttons);

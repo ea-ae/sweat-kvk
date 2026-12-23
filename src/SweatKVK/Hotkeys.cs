@@ -30,10 +30,10 @@ public readonly record struct Hotkey(Keys Key, bool Ctrl, bool Alt, bool Shift)
     /// <summary>Why it can't be used, or null. A keybind is taken away from the game, so plain keys are out.</summary>
     public string? Problem => this switch
     {
-        { Key: Keys.None or Keys.ControlKey or Keys.ShiftKey or Keys.Menu or Keys.LControlKey or Keys.RControlKey or Keys.LShiftKey or Keys.RShiftKey or Keys.LMenu or Keys.RMenu } => "Press another key along with it",
-        { Key: Keys.LWin or Keys.RWin or Keys.F12 } => "Windows keeps that key for itself",
-        { Key: Keys.F4 or Keys.Tab or Keys.Escape or Keys.Space, Alt: true } or { Key: Keys.Delete, Ctrl: true, Alt: true } or { Key: Keys.Escape, Ctrl: true } => "Windows uses that one",
-        { Ctrl: false, Alt: false } when !IsFunction(Key) => "The game needs plain keys. Use F1 to F11, or add Ctrl or Alt",
+        { Key: Keys.None or Keys.ControlKey or Keys.ShiftKey or Keys.Menu or Keys.LControlKey or Keys.RControlKey or Keys.LShiftKey or Keys.RShiftKey or Keys.LMenu or Keys.RMenu } => "Incomplete keybind",
+        { Key: Keys.LWin or Keys.RWin or Keys.F12 } => "Reserved by Windows",
+        { Key: Keys.F4 or Keys.Tab or Keys.Escape or Keys.Space, Alt: true } or { Key: Keys.Delete, Ctrl: true, Alt: true } or { Key: Keys.Escape, Ctrl: true } => "Reserved by Windows",
+        { Ctrl: false, Alt: false } when !IsFunction(Key) => "Requires Ctrl, Alt or F1-F11",
         _ => null,
     };
 }
@@ -50,31 +50,35 @@ sealed class Hotkeys
     [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr window, int id, uint modifiers, uint key);
     [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr window, int id);
 
-    readonly (Hotkey? Key, IntPtr Window)[] _claimed = new (Hotkey?, IntPtr)[2];
+    readonly Dictionary<int, (Hotkey Key, IntPtr Window)> _claimed = new();
 
     /// <summary>Claims exactly these keys, by position, and gives back any others. Cheap to call when nothing changed.</summary>
-    public void Claim(IntPtr window, params Hotkey?[] keys)
+    public void Claim(IntPtr window, IReadOnlyList<Hotkey?> keys)
     {
-        for (int i = 0; i < _claimed.Length; i++)
+        // First give back, since a key may have moved to another position.
+        foreach (var (i, old) in _claimed.ToList())
         {
-            if (_claimed[i].Key == keys[i] && (keys[i] == null || _claimed[i].Window == window)) continue;
-            if (_claimed[i].Key != null) UnregisterHotKey(_claimed[i].Window, FirstId + i);
-            // If another program has it by now, this one simply doesn't work until the next try.
-            _claimed[i] = keys[i] is { } key && Register(window, FirstId + i, key) ? (key, window) : (null, window);
+            if (i < keys.Count && keys[i] == old.Key && window == old.Window) continue;
+            UnregisterHotKey(old.Window, FirstId + i);
+            _claimed.Remove(i);
+        }
+        for (int i = 0; i < keys.Count; i++)
+        {
+            // If another program has it by now, this one simply doesn't work until a later try.
+            if (keys[i] is { } key && !_claimed.ContainsKey(i) && Register(window, FirstId + i, key)) _claimed[i] = (key, window);
         }
     }
 
-    /// <summary>Which of the claimed keys a window message is about, or -1.</summary>
-    public static int PressedIn(Message message) => message.Msg == Pressed && message.WParam.ToInt64() - FirstId is >= 0 and < 2 and var i ? (int)i : -1;
+    /// <summary>The position of the claimed key that a window message is about, or -1.</summary>
+    public static int PressedIn(Message message) => message.Msg == Pressed ? Math.Max(-1, (int)message.WParam - FirstId) : -1;
 
     /// <summary>Whether no other program has the key.</summary>
     public static bool IsFree(IntPtr window, Hotkey key)
     {
-        if (!Register(window, FirstId + 10, key)) return false;
-        UnregisterHotKey(window, FirstId + 10);
+        if (!Register(window, FirstId - 1, key)) return false;
+        UnregisterHotKey(window, FirstId - 1);
         return true;
     }
-
     static bool Register(IntPtr window, int id, Hotkey key) =>
         RegisterHotKey(window, id, (key.Ctrl ? CtrlFlag : 0) | (key.Alt ? AltFlag : 0) | (key.Shift ? ShiftFlag : 0) | NoRepeat, (uint)key.Key);
 }
@@ -104,7 +108,7 @@ sealed class KeyBox : Control
     void Wait(bool on)
     {
         _waiting = on;
-        if (on) _say("Esc cancels, Backspace removes it");
+        if (on) _say("Esc: cancel, Backspace: clear");
         Invalidate();
     }
 

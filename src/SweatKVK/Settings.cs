@@ -8,6 +8,8 @@ namespace SweatKVK;
 public class Profile
 {
     public string Name { get; set; } = "Default";
+    /// <summary>Keybind that switches the scenario being played to this profile, or null for none.</summary>
+    public string? Key { get; set; }
     public List<Trigger> Triggers { get; set; } = new() { new Trigger { Times = AlertSound.UsualTimes(AlertSound.Names[0]) } };
 }
 
@@ -26,9 +28,8 @@ public class Settings
     /// <summary>Game folder picked by hand, or null to find it through Steam.</summary>
     public string? GameFolder { get; set; }
 
-    /// <summary>Keybinds such as "Ctrl+F9", or null for none.</summary>
+    /// <summary>Keybind such as "Ctrl+F9" that turns alerts on or off, or null for none.</summary>
     public string? AlertsKey { get; set; }
-    public string? ProfileKey { get; set; }
 
     [JsonIgnore] public Profile Default => Profiles[0];
 
@@ -47,13 +48,16 @@ public class Settings
         else ScenarioProfiles[scenario] = profile.Name;
     }
 
-    /// <summary>Gives a scenario the profile after the one it has, going round.</summary>
-    public Profile AssignNext(string scenario)
+    /// <summary>Takes over keybinds from the settings used before, for profiles of the same name. They belong to a PC, not to an exported file.</summary>
+    public void KeepKeys(Settings before)
     {
-        var next = Profiles[(Profiles.IndexOf(ProfileFor(scenario)) + 1) % Profiles.Count];
-        Assign(scenario, next);
-        return next;
+        AlertsKey = before.AlertsKey;
+        foreach (var profile in Profiles) profile.Key = before.Find(profile.Name)?.Key;
     }
+
+    /// <summary>What a keybind is already used for, or null. Leaves out one profile, or the alerts if that is null.</summary>
+    public string? UserOf(Hotkey key, Profile? except) =>
+        except != null && Hotkey.Parse(AlertsKey) == key ? "Toggle alerts" : Profiles.FirstOrDefault(p => p != except && Hotkey.Parse(p.Key) == key)?.Name;
 
     public Profile AddCopy(Profile source, string name)
     {
