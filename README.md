@@ -46,3 +46,8 @@ at. None are included.
 Releases are built by GitHub from the code you see here. Building the same version yourself gives the identical file, so
 you can compare its SHA-256 with the one on the release page. Or check GitHub's signature on it:
 `gh attestation verify SweatKVK.exe --repo ea-ae/sweat-kvk`
+
+## License
+
+Copyright (C) 2026 ea-ae. Free software under the [GNU AGPL v3.0](LICENSE): you may use, change and share it, also for money, as long as
+everyone who gets or uses your version can have its source too.
