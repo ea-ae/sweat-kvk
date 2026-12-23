@@ -155,11 +155,15 @@ sealed class SelectBox : Control
         Index = index;
     }
 
-    public void Open()
+    public void Open(bool byMouse = false)
     {
         if (!Enabled || _items.Length == 0 || (DateTime.UtcNow - _closed).TotalMilliseconds < 200) return; // the click that closed it
         DropList.Open(this, ClientRectangle, _items, _index, i => { if (i == _index) return; Index = i; Picked?.Invoke(); })
-            .Closed += (_, _) => _closed = DateTime.UtcNow;
+            .Closed += (_, _) =>
+            {
+                _closed = DateTime.UtcNow;
+                if (byMouse) BeginInvoke(() => Theme.LetGo(this));
+            };
     }
 
     protected override void OnPaint(PaintEventArgs e) => Draw.Field(e.Graphics, ClientRectangle, Text, Font, this, true, (_hot || Focused) && Enabled, Enabled);
@@ -167,7 +171,7 @@ sealed class SelectBox : Control
     protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); _hot = false; Invalidate(); }
     protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
     protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
-    protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); Focus(); if (e.Button == MouseButtons.Left) Open(); }
+    protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); Focus(); if (e.Button == MouseButtons.Left) Open(true); }
     protected override bool IsInputKey(Keys key) => key is Keys.Down or Keys.Up || base.IsInputKey(key);
     protected override void OnKeyDown(KeyEventArgs e)
     {
@@ -183,6 +187,7 @@ sealed class Toggle : CheckBox
     {
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true);
         Cursor = Cursors.Hand;
+        Theme.LetGoAfterClick(this);
     }
 
     public override Size GetPreferredSize(Size proposed)
@@ -217,6 +222,7 @@ sealed class Slider : Control
         TabStop = true;
         AccessibleRole = AccessibleRole.Slider;
         Cursor = Cursors.Hand;
+        Theme.LetGoAfterClick(this);
     }
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]

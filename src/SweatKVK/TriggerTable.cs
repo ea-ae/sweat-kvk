@@ -192,7 +192,7 @@ public class TriggerTable : DataGridView
         Changed?.Invoke();
     }
 
-    void OpenList(int row, int column)
+    void OpenList(int row, int column, bool byMouse)
     {
         var cell = new Point(column, row);
         if (cell == _listCell && (DateTime.UtcNow - _listClosed).TotalMilliseconds < 200) return; // the click that closed it
@@ -201,7 +201,16 @@ public class TriggerTable : DataGridView
         DropList.Open(this, FieldIn(GetCellDisplayRectangle(column, row, true)), items, selected, i =>
         {
             if (RowOf(trigger) is { } still) Choose(still.Index, column, i);
-        }).Closed += (_, _) => (_listCell, _listClosed) = (cell, DateTime.UtcNow);
+        }).Closed += (_, _) =>
+        {
+            (_listCell, _listClosed) = (cell, DateTime.UtcNow);
+            if (byMouse) BeginInvoke(() =>
+            {
+                if (CurrentCellAddress != cell) return; // another box was clicked meanwhile
+                Deselect();
+                Theme.LetGo(this);
+            });
+        };
     }
 
     string? PickFile()
@@ -277,12 +286,12 @@ public class TriggerTable : DataGridView
     protected override void OnCellMouseClick(DataGridViewCellMouseEventArgs e)
     {
         base.OnCellMouseClick(e);
-        if (e.RowIndex >= 0 && e.Button == MouseButtons.Left) Activate(e.RowIndex, e.ColumnIndex);
+        if (e.RowIndex >= 0 && e.Button == MouseButtons.Left) Activate(e.RowIndex, e.ColumnIndex, true);
     }
 
-    void Activate(int row, int column)
+    void Activate(int row, int column, bool byMouse = false)
     {
-        if (IsList(column)) OpenList(row, column);
+        if (IsList(column)) OpenList(row, column, byMouse);
         else if (column == Play) PlaySound?.Invoke(((Trigger)Rows[row].Tag!).Sound);
         else if (column == Delete) BeginInvoke(() => Remove(row));
     }

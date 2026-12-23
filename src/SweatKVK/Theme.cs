@@ -41,7 +41,16 @@ static class Theme
         button.FlatAppearance.BorderColor = Line;
         button.FlatAppearance.MouseOverBackColor = Line;
         button.Click += (_, _) => click();
+        LetGoAfterClick(button);
         return button;
+    }
+
+    /// <summary>Stops a control from staying highlighted after a click. With the keyboard, focus stays where it is.</summary>
+    public static void LetGoAfterClick(Control control) => control.MouseUp += (_, _) => LetGo(control);
+
+    public static void LetGo(Control control)
+    {
+        if (control.FindForm() is { } form && form.ActiveControl == control) form.ActiveControl = null;
     }
 
     public static ComboBox List(int width) => new()

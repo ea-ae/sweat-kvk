@@ -76,7 +76,7 @@ sealed class SettingsDialog : Form
 
         var version = typeof(SettingsDialog).Assembly.GetName().Version!;
         Section($"SweatKVK {version.ToString(3)}", "Free and open source, under the AGPL-3.0 license. Not affiliated with KovaaK's.",
-            Line(Link("Check for updates", "/releases/latest"), Link("GitHub", ""), Link("License", "/blob/master/LICENSE"), Link("Report a problem", "/issues")));
+            Line(Link("Latest version", "/releases/latest"), Link("GitHub", ""), Link("License", "/blob/master/LICENSE"), Link("Report a problem", "/issues")));
 
         var close = Theme.Button("Close", Close);
         (close.Anchor, close.Margin) = (AnchorStyles.Right, Padding.Empty);

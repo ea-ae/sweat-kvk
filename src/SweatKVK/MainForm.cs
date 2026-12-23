@@ -92,9 +92,13 @@ public class MainForm : Form
         // The table sits in a panel of its own colour, joined to the tabs above it.
         _rename = Theme.Button("Rename...", RenameProfile);
         _delete = Theme.Button("Delete profile", DeleteProfile);
-        _about.Size = new Size(ContentWidth - 380, 26);
+        _about.Dock = DockStyle.Fill;
+        _delete.Margin = _delete.Margin with { Right = 0 };
         var add = Theme.Button("+ Add trigger", _table.AddTrigger);
-        var under = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 42, WrapContents = false, BackColor = Theme.Panel, Padding = new Padding(8, 2, 0, 0) };
+        // Padded so that the buttons line up with the boxes above, on both sides.
+        var under = new TableLayoutPanel { Dock = DockStyle.Bottom, Height = 46, ColumnCount = 4, RowCount = 1, BackColor = Theme.Panel, Padding = new Padding(11, 0, 11, 6) };
+        for (int i = 0; i < 4; i++) under.ColumnStyles.Add(i == 1 ? new ColumnStyle(SizeType.Percent, 100) : new ColumnStyle(SizeType.AutoSize));
+        under.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         under.Controls.AddRange(new Control[] { add, _about, _rename, _delete });
         var editor = new Panel { Size = new Size(ContentWidth, 300), BackColor = Theme.Panel, Margin = Padding.Empty, Padding = new Padding(6, 4, 6, 4) };
         editor.Controls.Add(_table);
@@ -443,12 +447,14 @@ public class MainForm : Form
                         var programs = ProcessList.Scan();
                         nextScan = clock.Elapsed.TotalSeconds + 1;
                         kovaaks = programs.KovaaksIds();
-                        seenKovaaks |= kovaaks.Count > 0;
                         if (seenKovaaks && kovaaks.Count == 0)
                         {
-                            Close();
-                            return;
+                            // The game was closed: start afresh when it is back.
+                            monitor = new RunMonitor();
+                            panel = null;
+                            (_found, _missing) = (null, false);
                         }
+                        seenKovaaks = kovaaks.Count > 0;
                         // Not waited for, so that alerts carry on meanwhile.
                         if (_refresh.IsCompleted)
                         {
