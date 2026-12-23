@@ -8,7 +8,7 @@ Plays a sound when your KovaaK's run is going badly (or well), so you don't have
 
 ## Setup
 
-1. Download the zip from Releases, unzip it and open `SweatKVK.exe`.
+1. Download `SweatKVK.exe` from [Releases](https://github.com/ea-ae/sweat-kvk/releases/latest) and open it.
 2. In KovaaK's, turn on session stats and use borderless / windowed fullscreen.
 3. Play. The status turns green once it finds your SPM.
 
