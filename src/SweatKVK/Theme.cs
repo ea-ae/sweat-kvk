@@ -20,8 +20,15 @@ static class Theme
         form.Font = new Font("Segoe UI", 9.75f);
         const int darkTitleBar = 20; // ignored by Windows versions that don't have it
         int on = 1;
-        form.HandleCreated += (_, _) => _ = DwmSetWindowAttribute(form.Handle, darkTitleBar, ref on, sizeof(int));
-        if (form.IsHandleCreated) _ = DwmSetWindowAttribute(form.Handle, darkTitleBar, ref on, sizeof(int));
+        const int titleBarColour = 35; // Windows 11 only; Windows 10 ignores it and keeps its own dark grey
+        int back = ColorTranslator.ToWin32(Back);
+        void Colour()
+        {
+            _ = DwmSetWindowAttribute(form.Handle, darkTitleBar, ref on, sizeof(int));
+            _ = DwmSetWindowAttribute(form.Handle, titleBarColour, ref back, sizeof(int));
+        }
+        form.HandleCreated += (_, _) => Colour();
+        if (form.IsHandleCreated) Colour();
     }
 
     public static Button Button(string text, Action click)
