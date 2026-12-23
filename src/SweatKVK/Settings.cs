@@ -1,0 +1,150 @@
+using System.IO.Compression;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace SweatKVK;
+
+/// <summary>A named set of triggers that any number of scenarios can use.</summary>
+public class Profile
+{
+    public string Name { get; set; } = "Default";
+    public List<Trigger> Triggers { get; set; } = new() { new Trigger() };
+}
+
+public class Settings
+{
+    static readonly JsonSerializerOptions Json = new() { WriteIndented = true, Converters = { new JsonStringEnumConverter() } };
+
+    public bool Enabled { get; set; } = true;
+    public int Volume { get; set; } = 50;
+
+    /// <summary>The first one is the default, used by every scenario that hasn't been given another.</summary>
+    public List<Profile> Profiles { get; set; } = new() { new Profile() };
+    /// <summary>Scenario name to profile name, for scenarios that don't use the default.</summary>
+    public Dictionary<string, string> ScenarioProfiles { get; set; } = new();
+
+    /// <summary>Game folder picked by hand, or null to find it through Steam.</summary>
+    public string? GameFolder { get; set; }
+
+    [JsonIgnore] public Profile Default => Profiles[0];
+
+    public Profile ProfileFor(string? scenario) =>
+        (scenario != null && ScenarioProfiles.TryGetValue(scenario, out var name) ? Find(name) : null) ?? Default;
+
+    public Profile? Find(string name) => Profiles.FirstOrDefault(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Scenarios that were given this profile.</summary>
+    public List<string> ScenariosUsing(Profile profile) =>
+        ScenarioProfiles.Where(p => Find(p.Value) == profile).Select(p => p.Key).OrderBy(s => s).ToList();
+
+    public void Assign(string scenario, Profile profile)
+    {
+        if (profile == Default) ScenarioProfiles.Remove(scenario);
+        else ScenarioProfiles[scenario] = profile.Name;
+    }
+
+    public Profile AddCopy(Profile source, string name)
+    {
+        var profile = new Profile { Name = name, Triggers = source.Triggers.Select(t => t.Copy()).ToList() };
+        Profiles.Add(profile);
+        return profile;
+    }
+
+    public void Rename(Profile profile, string name)
+    {
+        foreach (var scenario in ScenariosUsing(profile)) ScenarioProfiles[scenario] = name;
+        profile.Name = name;
+    }
+
+    /// <summary>Its scenarios go back to the default.</summary>
+    public void Delete(Profile profile)
+    {
+        if (profile == Default) return;
+        foreach (var scenario in ScenariosUsing(profile)) ScenarioProfiles.Remove(scenario);
+        Profiles.Remove(profile);
+    }
+
+    /// <summary>Holds settings.json and the sounds folder.</summary>
+    public static string Folder { get; set; } = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SweatKVK");
+    static string FilePath => Path.Combine(Folder, "settings.json");
+
+    public static Settings Load()
+    {
+        try { return Parse(File.ReadAllText(FilePath)); }
+        catch (IOException) { return new(); } // first start
+        catch (JsonException)
+        {
+            // Damaged, perhaps by editing it by hand. Keep it, since the next save writes a new one.
+            File.Copy(FilePath, FilePath + ".damaged", true);
+            return new();
+        }
+    }
+
+    public void Save()
+    {
+        Directory.CreateDirectory(Folder);
+        // Written in full before it replaces the old one, so a crash can't leave half a file.
+        File.WriteAllText(FilePath + ".new", ToJson());
+        File.Move(FilePath + ".new", FilePath, true);
+    }
+
+    /// <summary>Copies a sound file next to the settings, so that it isn't lost when the original is moved, and can be exported.</summary>
+    /// <returns>What to store in a trigger: a path within the settings folder.</returns>
+    public static string KeepSound(string file)
+    {
+        Directory.CreateDirectory(Path.Combine(Folder, "sounds"));
+        string name = Path.GetFileNameWithoutExtension(file), extension = Path.GetExtension(file);
+        for (int i = 1; ; i++)
+        {
+            var kept = Path.Combine("sounds", i == 1 ? name + extension : $"{name} ({i}){extension}");
+            var target = Path.Combine(Folder, kept);
+            if (!File.Exists(target)) File.Copy(file, target);
+            else if (!File.ReadAllBytes(target).AsSpan().SequenceEqual(File.ReadAllBytes(file))) continue; // another file of that name
+            return kept;
+        }
+    }
+
+    /// <summary>The full path for a trigger's sound file. Built-in names come out as files that don't exist.</summary>
+    public static string SoundPath(string sound) => Path.Combine(Folder, sound);
+    /// <summary>Writes the settings and all sound files into one zip.</summary>
+    public void Export(string file)
+    {
+        using var zip = new ZipArchive(File.Create(file), ZipArchiveMode.Create);
+        using (var writer = new StreamWriter(zip.CreateEntry("settings.json").Open())) writer.Write(ToJson());
+        var sounds = Path.Combine(Folder, "sounds");
+        if (!Directory.Exists(sounds)) return;
+        foreach (var sound in Directory.GetFiles(sounds)) zip.CreateEntryFromFile(sound, "sounds/" + Path.GetFileName(sound));
+    }
+
+    /// <summary>Reads an exported zip and copies its sounds in. The caller saves the result.</summary>
+    public static Settings Import(string file)
+    {
+        using var zip = ZipFile.OpenRead(file);
+        var entry = zip.GetEntry("settings.json") ?? throw new InvalidDataException("There are no SweatKVK settings in it.");
+        using var reader = new StreamReader(entry.Open());
+        var settings = Parse(reader.ReadToEnd());
+
+        // The file may come from someone else, so it only gets to write sound files, and only into the sounds folder.
+        var sounds = Path.Combine(Folder, "sounds");
+        foreach (var sound in zip.Entries.Where(e => e.FullName.StartsWith("sounds/") && SoundTypes.Contains(Path.GetExtension(e.Name).ToLowerInvariant())))
+        {
+            Directory.CreateDirectory(sounds);
+            sound.ExtractToFile(Path.Combine(sounds, Path.GetFileName(sound.Name)), true);
+        }
+        return settings;
+    }
+
+    public static readonly string[] SoundTypes = { ".wav", ".mp3", ".m4a", ".flac", ".wma" };
+
+    public static Settings Parse(string json)
+    {
+        var settings = JsonSerializer.Deserialize<Settings>(json, Json) ?? new();
+        settings.Profiles = settings.Profiles?.Where(p => p?.Triggers != null).ToList() ?? new();
+        settings.ScenarioProfiles ??= new();
+        if (settings.Profiles.Count == 0) settings.Profiles.Add(new Profile());
+        return settings;
+    }
+
+    public string ToJson() => JsonSerializer.Serialize(this, Json);
+}

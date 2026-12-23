@@ -1,0 +1,496 @@
+using System.Diagnostics;
+
+namespace SweatKVK;
+
+public class MainForm : Form
+{
+    const int ContentWidth = 820;
+    const string NewProfile = "+ New profile...";
+
+    Settings _settings;
+    readonly CancellationTokenSource _stop = new();
+    readonly DateTime _opened = DateTime.UtcNow;
+
+    readonly Toggle _enabled = new() { Text = "Alerts on", AutoSize = true, Margin = new Padding(0, 2, 18, 2), Anchor = AnchorStyles.Left };
+    readonly Label _dot = Theme.Label("\u25CF");
+    readonly Label _status = Theme.Label("Starting...");
+    readonly Label _scenario = Theme.Label("Looking for the scenario...");
+    readonly Label _bestText = Theme.Label(color: Theme.Muted);
+    readonly SelectBox _uses = new() { AccessibleName = "Profile for this scenario", Size = new Size(210, 30), Anchor = AnchorStyles.Right };
+    readonly FlowLayoutPanel _tabs = new() { AutoSize = true, MaximumSize = new Size(ContentWidth, 0), Margin = new Padding(0, 12, 0, 0) };
+    readonly TriggerTable _table = new() { Dock = DockStyle.Top, Height = 250 };
+    readonly Label _about = Theme.Label(color: Theme.Muted);
+    readonly Button _rename, _delete, _auto;
+    readonly Slider _volume = new() { Size = new Size(200, 24), Margin = new Padding(0, 4, 10, 4), Anchor = AnchorStyles.Left, AccessibleName = "Volume" };
+    readonly Label _volumeText = Theme.Label();
+    readonly Label _folder = Theme.Label(color: Theme.Muted);
+    readonly ToolTip _tips = new() { AutoPopDelay = 15000 };
+
+    string? _found;         // the last status with SPM in it
+    double _foundAt;        // when that was, on the watch loop's clock
+    bool _missing;          // looked for SPM in the game without ever finding it
+    string? _statsFolder;
+    DateTime _statsSeen, _sessionSeen;
+    string? _playing;       // the scenario the game has loaded, as far as we know
+    bool _guessed;          // it is only the last finished run's scenario
+    double? _best;
+    bool _finding;          // the best is still being looked up
+    Task _refresh = Task.CompletedTask;
+    bool _reload = true;    // look at the game's files again
+    Profile _shown;         // the profile in the table, which isn't always the one in use
+
+    public MainForm(Settings settings)
+    {
+        _settings = settings;
+        _shown = settings.Default;
+        Text = "SweatKVK";
+        Theme.Apply(this);
+        AutoScaleMode = AutoScaleMode.Dpi;
+        AutoScaleDimensions = new SizeF(96, 96);
+        AutoSize = true;
+        AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        FormBorderStyle = FormBorderStyle.FixedSingle;
+        MaximizeBox = false;
+        Padding = new Padding(18, 14, 18, 14);
+        using (var icon = typeof(MainForm).Assembly.GetManifestResourceStream("app.ico")!) Icon = new Icon(icon);
+
+        _dot.Margin = new Padding(0, 4, 2, 4);
+        _scenario.Font = new Font("Segoe UI Semibold", 13f);
+        _scenario.AutoSize = _bestText.AutoSize = _about.AutoSize = _folder.AutoSize = _status.AutoSize = false;
+        _scenario.AutoEllipsis = _bestText.AutoEllipsis = _about.AutoEllipsis = _folder.AutoEllipsis = _status.AutoEllipsis = true;
+        _status.Size = new Size(650, 24);
+        _status.TextAlign = _about.TextAlign = _folder.TextAlign = ContentAlignment.MiddleLeft;
+        _scenario.Size = new Size(510, 28);
+        _bestText.Size = new Size(510, 22);
+        _scenario.Margin = Padding.Empty;
+        _bestText.Margin = new Padding(2, 0, 0, 0); // lines up with the larger text above
+
+        // What is being played, and the profile that goes with it.
+        var card = new TableLayoutPanel
+        {
+            Width = ContentWidth, Height = 72, ColumnCount = 3, RowCount = 1, BackColor = Theme.Panel, Padding = new Padding(14, 8, 14, 8), Margin = new Padding(0, 10, 0, 0),
+        };
+        card.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        card.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        card.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        var names = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, Margin = Padding.Empty, Anchor = AnchorStyles.Left };
+        names.Controls.AddRange(new Control[] { _scenario, _bestText });
+        var uses = Theme.Label("uses", Theme.Muted);
+        uses.Anchor = AnchorStyles.Right;
+        card.Controls.AddRange(new Control[] { names, uses, _uses });
+
+        // The table sits in a panel of its own colour, joined to the tabs above it.
+        _rename = Theme.Button("Rename...", RenameProfile);
+        _delete = Theme.Button("Delete profile", DeleteProfile);
+        _about.Size = new Size(ContentWidth - 380, 26);
+        var add = Theme.Button("+ Add trigger", _table.AddTrigger);
+        var under = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 42, WrapContents = false, BackColor = Theme.Panel, Padding = new Padding(8, 2, 0, 0) };
+        under.Controls.AddRange(new Control[] { add, _about, _rename, _delete });
+        var editor = new Panel { Size = new Size(ContentWidth, 300), BackColor = Theme.Panel, Margin = Padding.Empty, Padding = new Padding(6, 4, 6, 4) };
+        editor.Controls.Add(_table);
+        editor.Controls.Add(under);
+
+        _auto = Theme.Button("Find automatically", () => { _settings.GameFolder = null; Save(); FindStats(); });
+        _folder.Size = new Size(430, 26);
+
+        var rows = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, Dock = DockStyle.Fill };
+        FlowLayoutPanel Row(params Control[] controls)
+        {
+            var line = new FlowLayoutPanel { AutoSize = true, Margin = Padding.Empty, WrapContents = false };
+            line.Controls.AddRange(controls);
+            rows.Controls.Add(line);
+            return line;
+        }
+        Row(_enabled, _dot, _status);
+        rows.Controls.AddRange(new Control[] { card, _tabs, editor });
+        var volumeName = Theme.Label("Volume", Theme.Muted);
+        var folderName = Theme.Label("Game folder", Theme.Muted);
+        var settingsName = Theme.Label("Settings", Theme.Muted);
+        foreach (var name in new[] { volumeName, folderName, settingsName })
+            (name.AutoSize, name.Size, name.TextAlign) = (false, new Size(84, 24), ContentAlignment.MiddleLeft);
+        Row(volumeName, _volume, _volumeText).Margin = new Padding(0, 12, 0, 0);
+        Row(folderName, _folder, Theme.Button("Change...", ChooseFolder), _auto);
+        Row(settingsName, Theme.Button("Export all...", ExportAll), Theme.Button("Import...", ImportAll));
+        Controls.Add(rows);
+
+        _table.Changed += () => { Save(); ShowScenario(); };
+        _table.PlaySound += sound => AlertSound.Play(_volume.Value, Settings.SoundPath(sound), sound);
+        _uses.Picked += PickProfile;
+        _volume.Value = _settings.Volume;
+        ShowVolume();
+        _volume.Moved += () => { _settings.Volume = _volume.Value; ShowVolume(); };
+        _enabled.Checked = _settings.Enabled;
+        void ShowEnabled() => _enabled.Text = _enabled.Checked ? "Alerts on" : "Alerts off";
+        ShowEnabled();
+        _enabled.CheckedChanged += (_, _) => { _settings.Enabled = _enabled.Checked; ShowEnabled(); Save(); };
+        FindStats();
+        ShowProfile(_settings.Default);
+
+        // Clicking anything that isn't an input leaves the one being used.
+        void LeaveOnClick(Control control)
+        {
+            if (control is Form or Panel or Label) control.MouseDown += (_, _) => { _table.Deselect(); ActiveControl = null; };
+            if (control is Form or Panel) foreach (Control child in control.Controls) LeaveOnClick(child);
+        }
+        LeaveOnClick(this);
+
+        Shown += async (_, _) => await WatchAsync(_stop.Token);
+        // Going back to the game: a half-typed number counts, and the volume is saved.
+        Deactivate += (_, _) => { _table.EndEdit(); Save(); };
+        FormClosing += (_, _) => { _table.EndEdit(); _stop.Cancel(); Save(); };
+    }
+
+    void ShowStatus(Color color, string text)
+    {
+        _dot.ForeColor = color;
+        _status.Text = text;
+    }
+
+    /// <summary>
+    /// The status while SPM isn't on screen. People look at it by leaving the game, so it has to go on saying
+    /// whether SPM was found, instead of only that nothing is being read at the moment.
+    /// </summary>
+    public static (bool? Good, string Text) StatusWithoutSpm(string? found, double secondsAgo, bool missing) =>
+        found != null ? (true, $"{found} \u00B7 {(secondsAgo < 60 ? $"{secondsAgo:0}s" : $"{Math.Floor(secondsAgo / 60)} min")} ago")
+        : missing ? (false, "SPM not found. Turn on session stats in KovaaK's")
+        : (null, "Ready. Go to KovaaK's and start a run");
+
+    void ShowWithoutSpm(double now)
+    {
+        var (good, text) = StatusWithoutSpm(_found, now - _foundAt, _missing);
+        ShowStatus(good == true ? Theme.Green : good == false ? Theme.Red : Theme.Muted, text);
+    }
+
+    void Save()
+    {
+        try { _settings.Save(); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { ShowStatus(Theme.Red, "Couldn't save the settings: " + e.Message); }
+    }
+
+    void ShowVolume() => _volumeText.Text = $"{_volume.Value}%";
+
+    // ---- Profiles
+
+    /// <summary>Opens a profile in the table. This doesn't change which one is in use.</summary>
+    void ShowProfile(Profile profile)
+    {
+        _shown = profile;
+        _table.Edit(profile.Triggers);
+        ShowScenario();
+    }
+
+    void ShowTabs(Profile inUse)
+    {
+        var wanted = _settings.Profiles.Select(p => (p.Name, Selected: p == _shown, InUse: p == inUse && _playing != null)).ToList();
+        if (_tabs.Tag is List<(string, bool, bool)> now && now.SequenceEqual(wanted)) return;
+        _tabs.Tag = wanted;
+        _tabs.SuspendLayout();
+        foreach (var old in _tabs.Controls.Cast<Control>().ToList()) old.Dispose();
+        foreach (var profile in _settings.Profiles)
+        {
+            var tab = new Tab(profile.Name, profile == _shown, profile == inUse && _playing != null);
+            tab.Click += (_, _) => ShowProfile(profile);
+            _tips.SetToolTip(tab, tab.InUse ? "In use now" : "Not in use now. Click to see and edit it");
+            _tabs.Controls.Add(tab);
+        }
+        var add = new Tab(NewProfile, false, false);
+        add.Click += (_, _) => AddProfile();
+        _tabs.Controls.Add(add);
+        _tabs.ResumeLayout();
+    }
+
+    void PickProfile()
+    {
+        if (_playing == null) return;
+        if (_uses.Index == _settings.Profiles.Count) { AddProfile(); return; }
+        var profile = _settings.Profiles[_uses.Index];
+        _settings.Assign(_playing, profile);
+        Save();
+        ShowProfile(profile);
+    }
+
+    void AddProfile()
+    {
+        var name = _playing != null && _settings.Find(_playing) == null ? _playing : "";
+        using var dialog = new ProfileDialog("New profile", $"Starts as a copy of {_shown.Name}.", name, "Create", _playing, n => _settings.Find(n) == null);
+        if (dialog.ShowDialog(this) == DialogResult.OK)
+        {
+            var profile = _settings.AddCopy(_shown, dialog.ProfileName);
+            if (dialog.UseNow && _playing != null) _settings.Assign(_playing, profile);
+            Save();
+            ShowProfile(profile);
+        }
+        ShowScenario(); // also puts the select box back after cancelling
+    }
+
+    void RenameProfile()
+    {
+        var profile = _shown;
+        using var dialog = new ProfileDialog("Rename profile", "", profile.Name, "Rename", null, n => (_settings.Find(n) ?? profile) == profile);
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        _settings.Rename(profile, dialog.ProfileName);
+        Save();
+        ShowScenario();
+    }
+
+    void DeleteProfile()
+    {
+        int count = _settings.ScenariosUsing(_shown).Count;
+        var effect = count == 0 ? "" : $" {Scenarios(count)} will go back to {_settings.Default.Name}.";
+        if (MessageBox.Show(this, $"Delete the profile \"{_shown.Name}\"?{effect}", Text, MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK) return;
+        _settings.Delete(_shown);
+        Save();
+        ShowProfile(_settings.ProfileFor(_playing));
+    }
+
+    static string Scenarios(int count) => count == 1 ? "1 scenario" : $"{count} scenarios";
+
+    // ---- Export and import
+
+    const string ExportFilter = "SweatKVK settings|*.zip";
+
+    void ExportAll()
+    {
+        using var dialog = new SaveFileDialog { Filter = ExportFilter, FileName = "SweatKVK settings.zip" };
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        try { _settings.Export(dialog.FileName); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { MessageBox.Show(this, "Couldn't export: " + e.Message, Text); }
+    }
+
+    void ImportAll()
+    {
+        using var dialog = new OpenFileDialog { Filter = ExportFilter };
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        if (MessageBox.Show(this, "This replaces all your current triggers and profiles.", Text, MessageBoxButtons.OKCancel) != DialogResult.OK) return;
+        try { Use(Settings.Import(dialog.FileName)); }
+        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        {
+            MessageBox.Show(this, "Couldn't import that file: " + e.Message, Text);
+        }
+    }
+
+    void Use(Settings imported)
+    {
+        imported.GameFolder = _settings.GameFolder; // belongs to this PC
+        _settings = imported;
+        _tabs.Tag = null; // the tabs belong to the old profiles
+        _volume.Value = imported.Volume;
+        _enabled.Checked = imported.Enabled;
+        Save();
+        ShowProfile(imported.ProfileFor(_playing));
+    }
+
+    // ---- The game's files
+
+    void ChooseFolder()
+    {
+        using var dialog = new FolderBrowserDialog { Description = "Choose the FPSAimTrainer folder", UseDescriptionForTitle = true };
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        if (StatsHistory.StatsIn(dialog.SelectedPath) == null)
+        {
+            MessageBox.Show(this, "That isn't the KovaaK's folder. In Steam, right-click KovaaK's > Manage > Browse local files to see where it is.", Text);
+            return;
+        }
+        _settings.GameFolder = dialog.SelectedPath;
+        Save();
+        FindStats();
+    }
+
+    void FindStats()
+    {
+        // A folder picked on another PC may not exist on this one.
+        var picked = _settings.GameFolder;
+        _statsFolder = (picked == null ? null : StatsHistory.StatsIn(picked)) ?? StatsHistory.FindFolder();
+        _folder.Text = _statsFolder != null ? Path.GetDirectoryName(_statsFolder) : "Not found. Needed for % of best";
+        _folder.ForeColor = _statsFolder != null ? Theme.Muted : Theme.Orange;
+        _tips.SetToolTip(_folder, _folder.Text);
+        _auto.Visible = picked != null; // already automatic otherwise
+        _reload = true;
+    }
+
+    /// <summary>Follows the scenario being played and its past runs, whenever the game has saved something new.</summary>
+    async Task RefreshScenarioAsync()
+    {
+        try
+        {
+            var session = File.GetLastWriteTimeUtc(StatsHistory.SessionFile);
+            var stats = _statsFolder == null ? default : Directory.GetLastWriteTimeUtc(_statsFolder);
+            if (!_reload && session == _sessionSeen && stats == _statsSeen) return;
+            // Let the game finish writing first.
+            if (!_reload && DateTime.UtcNow - (session > stats ? session : stats) is { TotalSeconds: >= 0 and < 1 }) return;
+            _reload = false;
+            (_sessionSeen, _statsSeen) = (session, stats);
+
+            var folder = _statsFolder;
+            var before = _playing;
+            (_playing, _guessed) = await Task.Run(() =>
+            {
+                var loaded = StatsHistory.LoadedScenario(StatsHistory.SessionFile);
+                return (loaded ?? (folder == null ? null : StatsHistory.LastPlayed(folder)), loaded == null);
+            });
+            // An old guess may be another scenario's, so its best isn't used until a run is finished.
+            _finding = folder != null && _playing != null && (!_guessed || stats > _opened);
+            if (_playing != before || !_finding) _best = null;
+            // Show the profile now in use, unless the user is busy in this window.
+            if (_playing != before && (before == null || ActiveForm == null)) ShowProfile(_settings.ProfileFor(_playing));
+            else ShowScenario();
+            if (!_finding) return;
+
+            // Can take seconds the first time with thousands of runs.
+            var playing = _playing!;
+            _best = await Task.Run(() => StatsHistory.BestSpm(folder!, playing));
+            _finding = false;
+            ShowScenario();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { _reload = true; }
+    }
+
+    void ShowScenario()
+    {
+        var inUse = _settings.ProfileFor(_playing);
+        _scenario.Text = _playing ?? "No scenario detected yet";
+        _bestText.Text = _playing == null ? "% of best is off until there is one"
+            : _statsFolder == null ? "Game folder not found, so % of best is off"
+            : _finding && _best == null ? "Looking up your best..."
+            : _guessed && _best == null ? "Guessed from your last run. % of best starts after your next one"
+            : _best == null ? "No finished runs here yet. % of best starts after your first one"
+            : $"Your best: {_best:N0} SPM"
+                + string.Concat(inUse.Triggers.Where(t => t.Metric == Metric.SpmPercentOfBest).Select(t => t.Value).Distinct().Where(p => p != 100).Take(3)
+                    .Select(p => $"  \u00B7  {p:0.###}% is {_best * p / 100:N0}"))
+                + (_guessed ? "  \u00B7  scenario guessed from your last run" : "");
+        _tips.SetToolTip(_scenario, _scenario.Text);
+        _tips.SetToolTip(_bestText, _bestText.Text);
+
+        _uses.Enabled = _playing != null;
+        _uses.SetItems(_settings.Profiles.Select(p => p.Name).Append(NewProfile), _settings.Profiles.IndexOf(inUse));
+        ShowTabs(inUse);
+
+        bool isDefault = _shown == _settings.Default;
+        var users = _settings.ScenariosUsing(_shown);
+        _rename.Visible = _delete.Visible = !isDefault;
+        bool never = _shown.Triggers.Any(t => t.Enabled && t.NeverPlays);
+        _about.Text = never ? "The red trigger never plays: Until has to be later than From"
+            : isDefault ? "Used by every scenario without its own profile"
+            : users.Count == 0 ? "Not used by any scenario yet" : $"Used by {Scenarios(users.Count)}";
+        _about.ForeColor = never ? Theme.Red : Theme.Muted;
+        _tips.SetToolTip(_about, users.Count > 0 ? string.Join("\n", users) : _about.Text);
+    }
+    async Task WatchAsync(CancellationToken stop)
+    {
+        try
+        {
+            var reader = new PanelReader();
+            var monitor = new RunMonitor();
+            var clock = Stopwatch.StartNew();
+            PanelReader.Panel? panel = null;
+            Rectangle lastGame = default;
+            IReadOnlySet<uint> kovaaks = new HashSet<uint>();
+            double nextScan = 0;
+            bool seenKovaaks = false;
+            int misses = 0;
+            bool black = false;
+
+            while (true)
+            {
+                int wait = 100; // reading takes about 20 ms on top
+                try
+                {
+                    if (clock.Elapsed.TotalSeconds >= nextScan)
+                    {
+                        var programs = ProcessList.Scan();
+                        nextScan = clock.Elapsed.TotalSeconds + 1;
+                        kovaaks = programs.KovaaksIds();
+                        seenKovaaks |= kovaaks.Count > 0;
+                        if (seenKovaaks && kovaaks.Count == 0)
+                        {
+                            Close();
+                            return;
+                        }
+                        // Not waited for, so that alerts carry on meanwhile.
+                        if (_refresh.IsCompleted)
+                        {
+                            await _refresh; // passes on an error
+                            _refresh = RefreshScenarioAsync();
+                        }
+                    }
+
+                    if (!_settings.Enabled)
+                    {
+                        // Off means off: nothing is captured, and runs are tracked afresh once back on.
+                        monitor = new RunMonitor();
+                        panel = null;
+                        ShowStatus(Theme.Muted, "The screen isn't being read");
+                    }
+                    else if (kovaaks.Count == 0)
+                    {
+                        ShowStatus(Theme.Muted, "Waiting for KovaaK's to start");
+                        wait = 1000;
+                    }
+                    else if (GameScreen.ActiveArea(kovaaks) is not { } game)
+                    {
+                        ShowWithoutSpm(clock.Elapsed.TotalSeconds);
+                        wait = 1000;
+                    }
+                    else
+                    {
+                        if (game != lastGame) panel = null;
+                        lastGame = game;
+                        if (panel == null)
+                        {
+                            using var full = GameScreen.Capture(game, game, kovaaks);
+                            if (full != null) (panel, black) = await Task.Run(async () => (await reader.LocateAsync(full), GameScreen.IsBlack(full)), stop);
+                            misses = 0;
+                        }
+                        if (panel == null)
+                        {
+                            _missing = true;
+                            if (black) ShowStatus(Theme.Red, "Can't see the game. Set KovaaK's to borderless or windowed fullscreen");
+                            else ShowWithoutSpm(clock.Elapsed.TotalSeconds); // perhaps only a menu
+                            wait = 1000;
+                        }
+                        else
+                        {
+                            var area = panel.Area;
+                            area.Offset(game.Location);
+                            double now = clock.Elapsed.TotalSeconds;
+                            using var image = GameScreen.Capture(area, game, kovaaks);
+                            var found = panel;
+                            var reading = image == null ? null
+                                : await Task.Run(() => reader.ReadAsync(image, found.Pitch), stop);
+                            if (reading == null)
+                            {
+                                if (++misses >= 8) panel = null; // moved or hidden: look for it again
+                            }
+                            else
+                            {
+                                misses = 0;
+                                foreach (var trigger in monitor.Feed(reading, now, _settings.ProfileFor(_playing).Triggers, _best))
+                                {
+                                    _ = AlertSound.QueueAsync(_volume.Value, Settings.SoundPath(trigger.Sound), trigger.Sound);
+                                    _table.Flash(trigger);
+                                }
+                                if (reading.Spm is { } spm)
+                                {
+                                    _foundAt = now;
+                                    _found = $"SPM found: {spm:N0}"
+                                        + (reading.Accuracy is { } accuracy ? $" \u00B7 accuracy {accuracy:N1}%" : "") + (monitor.RunSeconds is { } run
+                                        ? $" \u00B7 {run}s into run{(monitor.Fired > 0 ? $" \u00B7 {monitor.Fired} triggered" : "")}"
+                                        : " \u00B7 waiting for the next run to start");
+                                    ShowStatus(Theme.Green, _found);
+                                }
+                            }
+                        }
+                    }
+                }
+                catch (System.ComponentModel.Win32Exception)
+                {
+                    ShowStatus(Theme.Red, "Screen capture unavailable, retrying"); // e.g. lock screen or UAC prompt
+                    wait = 1000;
+                }
+                await Task.Delay(wait, stop);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception e) { ShowStatus(Theme.Red, "Stopped: " + e.Message); }
+    }
+}

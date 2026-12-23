@@ -1,0 +1,25 @@
+# Builds the zip on GitHub from the public code. Push a tag such as v1.0.0 to publish a release.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 11.0.x
+      # The panel tests need Windows' text recognition, which the build machines may not have. Run those locally.
+      - run: dotnet test tests/SweatKVK.Tests --filter "FullyQualifiedName!~PanelReaderTests"
+      - run: dotnet publish src/SweatKVK -p:PublishProfile=standalone "-p:Version=$($env:GITHUB_REF_NAME.TrimStart('v'))"
+      - run: Compress-Archive dist/SweatKVK SweatKVK.zip
+      - run: gh release create $env:GITHUB_REF_NAME SweatKVK.zip --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

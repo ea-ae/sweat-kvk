@@ -1,0 +1,115 @@
+namespace SweatKVK;
+
+/// <summary>
+/// Decides when triggers go off: each at most once per run, and never on a single odd OCR reading.
+/// The panel's timer covers the whole session, so runs are told apart by the shot and kill
+/// counters, which go back to zero when a run starts.
+/// </summary>
+public class RunMonitor
+{
+    const double TimerSlack = 2;       // seconds the panel timer may disagree with the real clock
+    const double FrozenAfter = 1.6;    // timer unchanged this long means paused or finished
+    const double SustainedFor = 1;     // seconds a condition must hold
+    const int FreshRunShots = 3;       // so few shots means we are seeing the start of a run
+
+    Reading? _last, _pendingTimer;
+    double _lastAt, _pendingTimerAt, _advancedAt;
+    int? _shots, _kills, _runStart, _restartTimer;
+    readonly Dictionary<Trigger, double> _holdsSince = new();
+    readonly HashSet<Trigger> _fired = new();
+
+    /// <summary>How many triggers went off in this run.</summary>
+    public int Fired => _fired.Count;
+
+    /// <summary>Time into the current run, or null until a run's start has been seen.</summary>
+    public int? RunSeconds => _last?.SessionSeconds - _runStart;
+
+    /// <param name="now">Any steadily increasing clock, in seconds.</param>
+    /// <returns>The triggers that go off now.</returns>
+    public List<Trigger> Feed(Reading reading, double now, IEnumerable<Trigger> triggers, double? bestSpm = null)
+    {
+        var fired = new List<Trigger>();
+        if (!AcceptTimer(reading, now)) return fired;
+        DetectRestart(reading);
+
+        if (now - _advancedAt >= FrozenAfter || _restartTimer != null)
+        {
+            _holdsSince.Clear();
+            return fired;
+        }
+        foreach (var trigger in triggers.Where(t => t.Enabled))
+        {
+            var holds = trigger.Holds(reading, bestSpm);
+            if (holds == false) _holdsSince.Remove(trigger);
+            if (holds != true) continue; // unread is no evidence either way
+            _holdsSince.TryAdd(trigger, now);
+            if (now - _holdsSince[trigger] >= SustainedFor && RunSeconds is { } run && trigger.Covers(run) && _fired.Add(trigger))
+                fired.Add(trigger);
+        }
+        return fired;
+    }
+    bool AcceptTimer(Reading reading, double now)
+    {
+        if (_last == null || !Follows(_last, _lastAt, reading, now))
+        {
+            // Session reset, long gap or misread timer: believe it only if the next reading agrees.
+            if (_pendingTimer == null || !Follows(_pendingTimer, _pendingTimerAt, reading, now))
+            {
+                _pendingTimer = reading;
+                _pendingTimerAt = now;
+                return false;
+            }
+            if (reading.SessionSeconds < _last?.SessionSeconds) StartRun(_pendingTimer.SessionSeconds, reading);
+            _advancedAt = now;
+            _holdsSince.Clear();
+        }
+        else if (reading.SessionSeconds > _last.SessionSeconds)
+        {
+            _advancedAt = now;
+        }
+        _pendingTimer = null;
+        _last = reading;
+        _lastAt = now;
+        return true;
+    }
+
+    void DetectRestart(Reading reading)
+    {
+        if (reading.Shots is not { } shots) return;
+        if (_shots == null)
+        {
+            if (shots <= FreshRunShots) StartRun(reading.SessionSeconds, reading);
+        }
+        else if (shots < _shots && !(_kills > 0 && reading.Kills >= _kills))
+        {
+            // Both counters agree on a drop. Wait for a second reading to rule out a misread.
+            if (_restartTimer == null)
+            {
+                _restartTimer = reading.SessionSeconds;
+                return;
+            }
+            StartRun(_restartTimer.Value, reading);
+        }
+        else if (shots < _shots)
+        {
+            return; // kills contradict it: misread, keep the old count
+        }
+        _restartTimer = null;
+        _shots = shots;
+        _kills = reading.Kills ?? _kills;
+    }
+
+    void StartRun(int sessionSeconds, Reading reading)
+    {
+        _runStart = sessionSeconds;
+        _restartTimer = null;
+        _shots = reading.Shots;
+        _kills = reading.Kills;
+        _holdsSince.Clear();
+        _fired.Clear();
+    }
+
+    static bool Follows(Reading before, double beforeAt, Reading after, double now) =>
+        after.SessionSeconds >= before.SessionSeconds
+        && after.SessionSeconds <= before.SessionSeconds + (now - beforeAt) + TimerSlack;
+}

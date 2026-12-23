@@ -1,0 +1,50 @@
+using System.Runtime.InteropServices;
+
+namespace SweatKVK;
+
+/// <summary>The dark look, applied to standard controls.</summary>
+static class Theme
+{
+    public static readonly Color Back = Color.FromArgb(24, 26, 32), Panel = Color.FromArgb(34, 37, 45), Line = Color.FromArgb(47, 51, 61);
+    public static readonly Color Field = Color.FromArgb(45, 49, 60), FieldHot = Color.FromArgb(54, 59, 72), Border = Color.FromArgb(78, 84, 100), Selected = Color.FromArgb(66, 72, 88), Fired = Color.FromArgb(40, 92, 62);
+    public static readonly Color Accent = Color.FromArgb(74, 208, 122);
+    public static readonly Color Text = Color.FromArgb(232, 234, 240), Muted = Color.FromArgb(150, 156, 170);
+    public static readonly Color Green = Color.FromArgb(74, 208, 122), Orange = Color.FromArgb(245, 176, 65), Red = Color.FromArgb(240, 92, 92);
+
+    [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
+
+    public static void Apply(Form form)
+    {
+        form.BackColor = Back;
+        form.ForeColor = Text;
+        form.Font = new Font("Segoe UI", 9.75f);
+        const int darkTitleBar = 20; // ignored by Windows versions that don't have it
+        int on = 1;
+        form.HandleCreated += (_, _) => _ = DwmSetWindowAttribute(form.Handle, darkTitleBar, ref on, sizeof(int));
+        if (form.IsHandleCreated) _ = DwmSetWindowAttribute(form.Handle, darkTitleBar, ref on, sizeof(int));
+    }
+
+    public static Button Button(string text, Action click)
+    {
+        var button = new Button
+        {
+            Text = text, AutoSize = true, FlatStyle = FlatStyle.Flat, BackColor = Panel, ForeColor = Text,
+            Padding = new Padding(6, 1, 6, 1), Margin = new Padding(0, 3, 8, 3), Anchor = AnchorStyles.Left,
+        };
+        button.FlatAppearance.BorderColor = Line;
+        button.FlatAppearance.MouseOverBackColor = Line;
+        button.Click += (_, _) => click();
+        return button;
+    }
+
+    public static ComboBox List(int width) => new()
+    {
+        DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, BackColor = Panel, ForeColor = Text,
+        Width = width, MaxDropDownItems = 20, Margin = new Padding(0, 6, 8, 3), Anchor = AnchorStyles.Left,
+    };
+
+    public static Label Label(string text = "", Color? color = null) => new()
+    {
+        Text = text, AutoSize = true, ForeColor = color ?? Text, Anchor = AnchorStyles.Left, Margin = new Padding(0, 4, 8, 4),
+    };
+}
