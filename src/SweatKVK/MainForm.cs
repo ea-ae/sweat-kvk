@@ -36,6 +36,8 @@ public class MainForm : Form
     string? _playing;       // the scenario the game has loaded, as far as we know
     bool _guessed;          // it is only the last finished run's scenario
     double? _best;
+    Music.LiveMusic? _music; // only while it is on
+    bool _musicLoading;
     bool _finding;          // the best is still being looked up
     Task _refresh = Task.CompletedTask;
     bool _reload = true;    // look at the game's files again
@@ -119,7 +121,7 @@ public class MainForm : Form
         _bestText.Click += (_, _) => { if (_statsFolder == null) OpenSettings(); };
         _volume.Value = _settings.Volume;
         ShowVolume();
-        _volume.Moved += () => { _settings.Volume = _volume.Value; ShowVolume(); };
+        _volume.Moved += () => { _settings.Volume = _volume.Value; ShowVolume(); if (_music != null) _music.Volume = _volume.Value / 100.0; };
         _enabled.Checked = _settings.Enabled;
         void ShowEnabled() => _enabled.Text = _enabled.Checked ? "Alerts on" : "Alerts off";
         ShowEnabled();
@@ -296,10 +298,11 @@ public class MainForm : Form
             _enabled.Checked = !_enabled.Checked;
             Say(_enabled.Text);
         }
-        else if (key > 0 && key <= _settings.Profiles.Count)
+        else if (key == 1) _ = ToggleMusicAsync();
+        else if (key > 1 && key <= _settings.Profiles.Count + 1)
         {
             if (_playing == null) { Say("No scenario detected"); return; }
-            var profile = _settings.Profiles[key - 1];
+            var profile = _settings.Profiles[key - 2];
             _settings.Assign(_playing, profile);
             Save();
             ShowProfile(profile);
@@ -309,7 +312,40 @@ public class MainForm : Form
 
     /// <summary>Claims the keybinds while the game is in front and gives them back otherwise.</summary>
     void ClaimKeys(bool playing) => _hotkeys.Claim(Handle, playing
-        ? _settings.Profiles.Select(p => p.Key).Prepend(_settings.AlertsKey).Select(Hotkey.Parse).ToList() : Array.Empty<Hotkey?>());
+        ? _settings.Profiles.Select(p => p.Key).Prepend(Music.LiveMusic.Available ? _settings.MusicKey : null).Prepend(_settings.AlertsKey).Select(Hotkey.Parse).ToList() : Array.Empty<Hotkey?>());
+
+    async Task ToggleMusicAsync()
+    {
+        if (_musicLoading) return;
+        if (_music != null)
+        {
+            StopMusic();
+            Say("Music off");
+            return;
+        }
+        _musicLoading = true;
+        try
+        {
+            var music = await Task.Run(Music.LiveMusic.Open);
+            if (_stop.IsCancellationRequested) { music.Dispose(); return; }
+            music.Volume = _volume.Value / 100.0;
+            _music = music;
+            _reload = true; // it needs to know more about the scenario
+            Say("Music on");
+        }
+        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        {
+            Say("Music failed");
+            ShowStatus(Theme.Red, "Music: " + e.Message);
+        }
+        finally { _musicLoading = false; }
+    }
+
+    void StopMusic()
+    {
+        _music?.Dispose();
+        _music = null;
+    }
 
     void Play(Trigger trigger) => _ = AlertSound.PlayAsync(_volume.Value, trigger);
 
@@ -403,8 +439,10 @@ public class MainForm : Form
             // Let the game finish writing first.
             if (!_reload && DateTime.UtcNow - (session > stats ? session : stats) is { TotalSeconds: >= 0 and < 1 }) return;
             _reload = false;
+            var savedBefore = _statsSeen;
             (_sessionSeen, _statsSeen) = (session, stats);
 
+            if (_statsSeen != savedBefore && savedBefore != default) _music?.Finished();
             var folder = _statsFolder;
             var before = _playing;
             (_playing, _guessed) = await Task.Run(() =>
@@ -425,6 +463,14 @@ public class MainForm : Form
             _best = await Task.Run(() => StatsHistory.BestSpm(folder!, playing));
             _finding = false;
             ShowScenario();
+            if (_music == null) return;
+            var best = _best;
+            var scenario = await Task.Run(() =>
+            {
+                var length = StatsHistory.RunLength(folder!, playing);
+                return new Music.LiveMusic.Scenario(playing, best, length, StatsHistory.Runs(folder!, playing, length ?? 60));
+            });
+            if (_music != null) _music.Playing = scenario;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { _reload = true; }
     }
@@ -496,6 +542,7 @@ public class MainForm : Form
                             monitor = new RunMonitor();
                             panel = null;
                             (_found, _missing) = (null, false);
+                            _music?.Quit();
                         }
                         seenKovaaks = kovaaks.Count > 0;
                         // Not waited for, so that alerts carry on meanwhile.
@@ -507,7 +554,7 @@ public class MainForm : Form
                     }
 
                     ClaimKeys(GameScreen.ActiveArea(kovaaks) != null);
-                    if (!_settings.Enabled)
+                    if (!_settings.Enabled && _music == null)
                     {
                         // Off means off: nothing is captured, and runs are tracked afresh once back on.
                         monitor = new RunMonitor();
@@ -558,7 +605,8 @@ public class MainForm : Form
                             else
                             {
                                 misses = 0;
-                                var fired = monitor.Feed(reading, now, _settings.ProfileFor(_playing).Triggers, _best);
+                                var fired = monitor.Feed(reading, now, _settings.Enabled ? _settings.ProfileFor(_playing).Triggers : Enumerable.Empty<Trigger>(), _best);
+                                _music?.Feed(monitor, reading, now);
                                 if (monitor.Interrupted) AlertSound.StopAlerts();
                                 foreach (var trigger in fired)
                                 {
@@ -584,6 +632,7 @@ public class MainForm : Form
                     ShowStatus(Theme.Red, "Screen capture unavailable, retrying"); // e.g. lock screen or UAC prompt
                     wait = 1000;
                 }
+                if (misses > 0 || !playing) _music?.Feed(monitor, null, clock.Elapsed.TotalSeconds); // a pause hides the panel
                 if (!playing)
                 {
                     // Left the game or its run, or alerts are off: even a long sound ends here.
@@ -598,6 +647,7 @@ public class MainForm : Form
         finally
         {
             AlertSound.StopAlerts();
+            StopMusic();
             if (IsHandleCreated) ClaimKeys(false);
         }
     }

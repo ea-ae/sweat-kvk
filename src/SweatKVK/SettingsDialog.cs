@@ -40,7 +40,7 @@ sealed class SettingsDialog : SectionDialog
         Page("Keybinds");
         var note = Theme.Label("", Theme.Orange);
         var boxes = new List<(KeyBox Box, Func<string?> Key)>();
-        Control Bind(string name, Profile? profile, Func<string?> now)
+        Control Bind(string name, Profile? profile, Func<string?> now, bool music = false)
         {
             var label = Theme.Label(name);
             (label.AutoSize, label.AutoEllipsis, label.Size, label.TextAlign) = (false, true, new Size(230, 26), ContentAlignment.MiddleLeft);
@@ -48,7 +48,7 @@ sealed class SettingsDialog : SectionDialog
             string? Take(Hotkey? key)
             {
                 if (key is { } wanted && !Hotkeys.IsFree(Handle, wanted)) return "Used by another program";
-                if (current().Bind(key, profile) is { } taken) note.Text = $"Removed from: {taken}";
+                if (current().Bind(key, profile, music) is { } taken) note.Text = $"Removed from: {taken}";
                 foreach (var (other, itsKey) in boxes) other.ShowKey(Hotkey.Parse(itsKey()));
                 return null;
             }
@@ -67,10 +67,11 @@ sealed class SettingsDialog : SectionDialog
         {
             boxes.Clear();
             foreach (var old in keys.Controls.Cast<Control>().ToList()) old.Dispose();
-            var rows = current().Profiles.Select(p => Bind("Profile: " + p.Name, p, () => p.Key))
-                .Prepend(Bind("Toggle alerts", null, () => current().AlertsKey)).ToArray();
+            var rows = new List<Control> { Bind("Toggle alerts", null, () => current().AlertsKey) };
+            if (Music.LiveMusic.Available) rows.Add(Bind("Toggle music", null, () => current().MusicKey, true));
+            rows.AddRange(current().Profiles.Select(p => Bind("Profile: " + p.Name, p, () => p.Key)));
             if (IsHandleCreated) foreach (var row in rows) row.Scale(new SizeF(DeviceDpi / 96f, DeviceDpi / 96f)); // the window has done so with the others
-            keys.Controls.AddRange(rows);
+            keys.Controls.AddRange(rows.ToArray());
         };
         ShowKeys();
         Section("Keybinds", "Active only while KovaaK's is focused. Profile keys apply to the current scenario.",

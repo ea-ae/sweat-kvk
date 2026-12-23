@@ -31,6 +31,9 @@ public class Settings
     /// <summary>Keybind such as "Ctrl+F9" that turns alerts on or off, or null for none.</summary>
     public string? AlertsKey { get; set; }
 
+    /// <summary>The same for dynamic music.</summary>
+    public string? MusicKey { get; set; }
+
     [JsonIgnore] public Profile Default => Profiles[0];
 
     public Profile ProfileFor(string? scenario) =>
@@ -51,21 +54,23 @@ public class Settings
     /// <summary>Takes over keybinds from the settings used before, for profiles of the same name. They belong to a PC, not to an exported file.</summary>
     public void KeepKeys(Settings before)
     {
-        AlertsKey = before.AlertsKey;
+        (AlertsKey, MusicKey) = (before.AlertsKey, before.MusicKey);
         foreach (var profile in Profiles) profile.Key = before.Find(profile.Name)?.Key;
     }
 
-    /// <summary>Gives a keybind to a profile, or to the alerts if that is null, and takes it from whatever had it.</summary>
+    /// <summary>Gives a keybind to a profile, or to the alerts or the music if that is null, and takes it from whatever had it.</summary>
     /// <returns>What it was taken from, or null.</returns>
-    public string? Bind(Hotkey? key, Profile? profile)
+    public string? Bind(Hotkey? key, Profile? profile, bool music = false)
     {
         string? taken = null;
         if (key != null)
         {
-            if (profile != null && Hotkey.Parse(AlertsKey) == key) (AlertsKey, taken) = (null, "Toggle alerts");
+            if ((profile != null || music) && Hotkey.Parse(AlertsKey) == key) (AlertsKey, taken) = (null, "Toggle alerts");
+            if (!music && Hotkey.Parse(MusicKey) == key) (MusicKey, taken) = (null, "Toggle music");
             foreach (var other in Profiles.Where(p => p != profile && Hotkey.Parse(p.Key) == key)) (other.Key, taken) = (null, other.Name);
         }
-        if (profile == null) AlertsKey = key?.ToString();
+        if (music) MusicKey = key?.ToString();
+        else if (profile == null) AlertsKey = key?.ToString();
         else profile.Key = key?.ToString();
         return taken;
     }

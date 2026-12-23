@@ -86,6 +86,45 @@ public static class StatsHistory
     public static double? BestSpm(string folder, string scenario) => !Directory.Exists(folder) ? null :
         Directory.EnumerateFiles(folder, "*Stats.csv").Where(f => ScenarioOf(f) == scenario).Max(TryReadSpm);
 
+    /// <summary>All finished runs of a scenario that lasts so many seconds, oldest first.</summary>
+    public static List<Music.PastRun> Runs(string folder, string scenario, double length = 60) => !Directory.Exists(folder) ? new() :
+        Directory.EnumerateFiles(folder, "*Stats.csv").Where(f => ScenarioOf(f) == scenario).Select(TryReadRun).OfType<Music.PastRun>()
+            .Where(r => r.Kills.LastOrDefault() <= length + 1).OrderBy(r => r.Stamp, StringComparer.Ordinal).ToList();
+
+    static Music.PastRun? TryReadRun(string path)
+    {
+        try { return ParseRun(File.ReadAllText(path), FileName.Match(Path.GetFileName(path)).Groups["end"].Value); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    static readonly Regex StartLine = new(@"^Challenge Start:,([\d:.]+)", RegexOptions.Multiline),
+        ScoreLine = new(@"^Score:,([\d.]+)", RegexOptions.Multiline),
+        KillLine = new(@"^\d+,(\d\d:\d\d:\d\d\.\d+),", RegexOptions.Multiline);
+
+    /// <returns>Null if the file says too little.</returns>
+    public static Music.PastRun? ParseRun(string csv, string stamp)
+    {
+        var inv = CultureInfo.InvariantCulture;
+        if (!TimeSpan.TryParse(StartLine.Match(csv).Groups[1].Value, inv, out var start)) return null;
+        if (!double.TryParse(ScoreLine.Match(csv).Groups[1].Value, NumberStyles.Float, inv, out var score)) return null;
+        var kills = new List<double>();
+        foreach (Match line in KillLine.Matches(csv))
+            if (TimeSpan.TryParse(line.Groups[1].Value, inv, out var at)) kills.Add(((at - start).TotalSeconds + 86400) % 86400); // may cross midnight
+        return new(stamp, score, kills.Order().ToArray());
+    }
+
+    /// <summary>How many seconds a scenario's runs last, or null if the last ones differ or there are none.</summary>
+    public static double? RunLength(string folder, string scenario)
+    {
+        if (!Directory.Exists(folder)) return null;
+        var lengths = Directory.EnumerateFiles(folder, "*Stats.csv").Where(f => ScenarioOf(f) == scenario).OrderDescending(StringComparer.Ordinal).Take(3).Select(f =>
+        {
+            try { return ParseSeconds(File.ReadAllText(f), FileName.Match(Path.GetFileName(f)).Groups["end"].Value); }
+            catch (IOException) { return null; }
+        }).OfType<double>().ToList();
+        return lengths.Count > 0 && lengths.Max() - lengths.Min() <= 1 ? lengths.Min() : null; // saving can take it into the next second
+    }
+
     static double? TryReadSpm(string path)
     {
         try
@@ -96,23 +135,28 @@ public static class StatsHistory
         catch (IOException) { return null; }
     }
 
-    public static double? ParseSpm(string csv, string endStamp)
+    public static double? ParseSpm(string csv, string endStamp) =>
+        double.TryParse(Field(csv, "Score"), NumberStyles.Float, CultureInfo.InvariantCulture, out var score) && ParseSeconds(csv, endStamp) is { } seconds
+            ? score * 60 / seconds : null;
+
+    static string? Field(string csv, string name)
     {
-        string? Field(string name)
-        {
-            var m = Regex.Match(csv, $@"^{Regex.Escape(name)}:,(.*?)\r?$", RegexOptions.Multiline);
-            return m.Success ? m.Groups[1].Value : null;
-        }
+        var m = Regex.Match(csv, $@"^{Regex.Escape(name)}:,(.*?)\r?$", RegexOptions.Multiline);
+        return m.Success ? m.Groups[1].Value : null;
+    }
+
+    /// <summary>How long a run lasted, without pauses.</summary>
+    static double? ParseSeconds(string csv, string endStamp)
+    {
         var inv = CultureInfo.InvariantCulture;
-        if (!double.TryParse(Field("Score"), NumberStyles.Float, inv, out var score)) return null;
-        if (!TimeSpan.TryParse(Field("Challenge Start"), inv, out var start)) return null;
+        if (!TimeSpan.TryParse(Field(csv, "Challenge Start"), inv, out var start)) return null;
         if (!DateTime.TryParseExact(endStamp, "yyyy.MM.dd-HH.mm.ss", inv, DateTimeStyles.None, out var end)) return null;
-        double.TryParse(Field("Pause Duration"), NumberStyles.Float, inv, out var paused);
+        double.TryParse(Field(csv, "Pause Duration"), NumberStyles.Float, inv, out var paused);
 
         var seconds = (end.TimeOfDay - start).TotalSeconds;
         if (seconds < 0) seconds += 86400; // run crossed midnight
         // The file name only has whole seconds, so round to undo the lost fraction.
         seconds = Math.Ceiling(seconds - paused);
-        return seconds >= 1 ? score * 60 / seconds : null;
+        return seconds >= 1 ? seconds : null;
     }
 }

@@ -1,0 +1,157 @@
+using System.Globalization;
+
+namespace SweatKVK.Music;
+
+/// <summary>
+/// Dynamic music while playing: takes what is read from the panel, and plays a song that follows the run. The song and what
+/// belongs to it are the user's own, in a folder next to the program.
+/// </summary>
+public sealed class LiveMusic : IDisposable
+{
+    const double Heard = 0.12;                    // seconds until what is mixed now is heard
+    const double BetweenReadings = 0.15;
+    const double PausedAfter = 1.6, LostAfter = 3; // seconds without a tick of the panel's timer: when it was read, and when it wasn't
+    const double EndMargin = 1.5;                 // so close to its end, a run that stands still is over, not paused
+
+    public static string Folder { get; set; } = Path.Combine(AppContext.BaseDirectory, "music");
+    static string PresetFile => Path.Combine(Folder, "preset.json");
+    static string SongFile => Path.Combine(Folder, "song.wav");
+    static string CutsFile => Path.Combine(Folder, "cuts.json");
+    public static bool Available => File.Exists(PresetFile) && File.Exists(SongFile) && File.Exists(CutsFile);
+
+    /// <summary>What is known about the scenario being played.</summary>
+    /// <param name="Length">Seconds that a run lasts, or null if that isn't known.</param>
+    public record Scenario(string? Name, double? Best, double? Length, IReadOnlyList<PastRun> Past);
+
+    readonly object _lock = new();
+    readonly SongPlayer _player;
+    readonly Follower _music;
+    readonly RunLayer _run;
+    readonly Action<string> _log;
+    Speakers? _speakers;
+    int _runs;              // of the monitor, as of the last look
+    RunMonitor? _monitor;
+    bool _paused, _resumed, _over = true;
+    double _started, _spm, _tick, _phase; // the panel's last tick, and how long after a whole second of the run it came
+    int _ticks;             // since the last pause
+    Scenario _scenario = new(null, null, null, Array.Empty<PastRun>());
+
+    public LiveMusic(Preset preset, SongPlayer player, Action<string>? log = null)
+    {
+        (_player, _music, _log) = (player, new Follower(preset), log ?? (_ => { }));
+        _run = new RunLayer(_music, 0.25 + Heard + BetweenReadings);
+    }
+
+    /// <summary>Loads the song, which takes a moment, and opens the sound device.</summary>
+    /// <exception cref="IOException">Something is missing, or there is no sound device.</exception>
+    /// <exception cref="InvalidDataException">Says what is wrong with a file.</exception>
+    public static LiveMusic Open()
+    {
+        var file = Path.Combine(Folder, "log.txt");
+        var music = new LiveMusic(Preset.Load(PresetFile), new SongPlayer(SongPlayer.ReadWav(SongFile), CutTable.Load(CutsFile)),
+            line => { try { File.AppendAllText(file, $"{DateTime.Now:HH:mm:ss.fff}  {line}\n"); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { } });
+        music._speakers = new Speakers(music.Fill, e => music._log("Sound stopped: " + e.Message));
+        return music;
+    }
+
+    /// <summary>From 0 to 1.</summary>
+    public double Volume { set { lock (_lock) _player.Volume = value; } }
+    public Scenario Playing { set { lock (_lock) _scenario = value; } }
+    /// <summary>For tests and the log.</summary>
+    public double Desired { get { lock (_lock) return _music.Intensity; } }
+
+    /// <summary>Call after the monitor got its reading, or without one when the panel can't be read.</summary>
+    /// <param name="now">The monitor's clock.</param>
+    public void Feed(RunMonitor monitor, Reading? reading, double now)
+    {
+        lock (_lock)
+        {
+            double sound = _player.Now - Heard, offset = sound - now;
+            if (monitor != _monitor) (_monitor, _runs) = (monitor, 0);
+            if (monitor.Runs != _runs && monitor.RunSeconds != null)
+            {
+                _runs = monitor.Runs;
+                (_paused, _resumed, _over, _started, _spm) = (false, false, false, monitor.RunStartedAt, 0);
+                _run.Started(sound, Intensity.Create(IntensityMode.History, _scenario.Best, _scenario.Past, _scenario.Length ?? 60), _scenario.Best, _scenario.Length, _started + offset);
+                _log(FormattableString.Invariant($"Run started {now - _started:0.00} s ago: {_scenario.Name}, best {_scenario.Best:0}, {_scenario.Length:0} s, {_scenario.Past.Count} earlier runs"));
+            }
+            if (_over) return;
+
+            double ran = Math.Max(monitor.AdvancedAt, _started), still = now - ran; // the timer may have stood still before the run
+            if (still >= (reading != null ? PausedAfter : LostAfter))
+            {
+                if (!_paused && !(ran - _started >= _scenario.Length - EndMargin))
+                {
+                    _paused = _resumed = true;
+                    _run.Paused(sound, ran + offset);
+                    _log(FormattableString.Invariant($"Paused at {ran - _started:0.0} s"));
+                }
+                else if (!_paused) _run.Feed(sound, null); // the end can still be due
+                return;
+            }
+            if (_paused)
+            {
+                (_paused, _ticks) = (false, 0);
+                _run.Resumed(sound);
+                _log("Resumed");
+            }
+            if (monitor.AdvancedAt > Math.Max(_tick, _started) && monitor.RunSeconds is { } seconds)
+            {
+                // The panel only has whole seconds, but a tick is exact. The first one after a pause may have been seen late.
+                (_tick, _ticks) = (monitor.AdvancedAt, _ticks + 1);
+                if (!_resumed) _phase = _tick - _started - seconds;
+                else if (_ticks == 2)
+                {
+                    _started = _tick - seconds - _phase;
+                    _run.Corrected(_started + offset);
+                }
+            }
+            _spm = reading?.Spm ?? _spm;
+            _run.Feed(sound, reading?.Spm);
+        }
+    }
+
+    /// <summary>The game has saved a run's result.</summary>
+    public void Finished()
+    {
+        lock (_lock)
+        {
+            if (_over || _paused && _scenario.Length != null) return; // that was an earlier run
+            _over = true;
+            _run.Finished(_spm > (_scenario.Best ?? double.MaxValue));
+            _log(FormattableString.Invariant($"Result saved, last SPM {_spm:0}, best {_scenario.Best:0}"));
+        }
+    }
+
+    /// <summary>The game was closed.</summary>
+    public void Quit()
+    {
+        lock (_lock)
+        {
+            if (_over) return;
+            (_over, _paused) = (true, false);
+            _run.Quit(_player.Now - Heard);
+        }
+    }
+
+    /// <param name="sound">Both channels in turn. Called by the speakers, on their own thread.</param>
+    public void Fill(float[] sound)
+    {
+        lock (_lock)
+        {
+            if (_paused)
+            {
+                _player.Hold(sound);
+                return;
+            }
+            foreach (var instruction in _music.Feed(_player.Now))
+            {
+                _player.Do(instruction);
+                if (instruction is PlayClip clip) _log(FormattableString.Invariant($"{clip.Name}, {(clip.At - Heard - _player.Now):0.00} s from now, desired {_music.Intensity:0}"));
+            }
+            _player.Mix(sound);
+        }
+    }
+
+    public void Dispose() => _speakers?.Dispose();
+}

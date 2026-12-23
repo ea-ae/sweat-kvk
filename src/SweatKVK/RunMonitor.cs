@@ -12,7 +12,7 @@ public class RunMonitor
     const int FreshRunShots = 3;       // so few shots means we are seeing the start of a run
 
     Reading? _last, _pendingTimer;
-    double _lastAt, _pendingTimerAt, _advancedAt;
+    double _lastAt, _pendingTimerAt, _advancedAt, _restartAt;
     int? _shots, _kills, _runStart, _restartTimer;
     readonly Dictionary<Trigger, double> _holdsSince = new();
     readonly Dictionary<Trigger, double> _firedAt = new();
@@ -30,6 +30,15 @@ public class RunMonitor
     /// <summary>Time into the current run, or null until a run's start has been seen.</summary>
     public int? RunSeconds => _last?.SessionSeconds - _runStart;
 
+    /// <summary>How many runs have started. Goes up when one does.</summary>
+    public int Runs { get; private set; }
+
+    /// <summary>When the current run started, on the clock given to <see cref="Feed"/>.</summary>
+    public double RunStartedAt { get; private set; }
+
+    /// <summary>When the panel's timer last went on. It stands still while a run is paused or over.</summary>
+    public double AdvancedAt => _advancedAt;
+
     /// <param name="now">Any steadily increasing clock, in seconds.</param>
     /// <returns>The triggers that go off now.</returns>
     public List<Trigger> Feed(Reading reading, double now, IEnumerable<Trigger> triggers, double? bestSpm = null)
@@ -37,7 +46,7 @@ public class RunMonitor
         var fired = new List<Trigger>();
         Interrupted = false;
         if (!AcceptTimer(reading, now)) return fired;
-        DetectRestart(reading);
+        DetectRestart(reading, now);
 
         if (now - _advancedAt >= FrozenAfter || _restartTimer != null)
         {
@@ -98,7 +107,7 @@ public class RunMonitor
                 _pendingTimerAt = now;
                 return false;
             }
-            if (reading.SessionSeconds < _last?.SessionSeconds) StartRun(_pendingTimer.SessionSeconds, reading);
+            if (reading.SessionSeconds < _last?.SessionSeconds) StartRun(_pendingTimer.SessionSeconds, reading, _pendingTimerAt);
             _advancedAt = now;
             Interrupt();
         }
@@ -112,22 +121,22 @@ public class RunMonitor
         return true;
     }
 
-    void DetectRestart(Reading reading)
+    void DetectRestart(Reading reading, double now)
     {
         if (reading.Shots is not { } shots) return;
         if (_shots == null)
         {
-            if (shots <= FreshRunShots) StartRun(reading.SessionSeconds, reading);
+            if (shots <= FreshRunShots) StartRun(reading.SessionSeconds, reading, now);
         }
         else if (shots < _shots && !(_kills > 0 && reading.Kills >= _kills))
         {
             // Both counters agree on a drop. Wait for a second reading to rule out a misread.
             if (_restartTimer == null)
             {
-                _restartTimer = reading.SessionSeconds;
+                (_restartTimer, _restartAt) = (reading.SessionSeconds, now);
                 return;
             }
-            StartRun(_restartTimer.Value, reading);
+            StartRun(_restartTimer.Value, reading, _restartAt);
         }
         else if (shots < _shots)
         {
@@ -138,8 +147,10 @@ public class RunMonitor
         _kills = reading.Kills ?? _kills;
     }
 
-    void StartRun(int sessionSeconds, Reading reading)
+    void StartRun(int sessionSeconds, Reading reading, double at)
     {
+        Runs++;
+        RunStartedAt = at;
         _runStart = sessionSeconds;
         _restartTimer = null;
         _shots = reading.Shots;
