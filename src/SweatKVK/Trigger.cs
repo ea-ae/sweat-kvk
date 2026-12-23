@@ -33,7 +33,7 @@ public class Trigger
     /// <summary>Percentage of the main volume.</summary>
     public int Volume { get; set; } = 100;
     /// <summary>What the voice says, if that is the sound.</summary>
-    public string Say { get; set; } = "You got this!";
+    public string Say { get; set; } = "boing";
 
     public Trigger Copy() => (Trigger)MemberwiseClone();
 
