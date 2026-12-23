@@ -34,6 +34,8 @@ public sealed class LiveMusic : IDisposable
     bool _paused, _resumed, _over = true;
     double _started, _spm, _tick, _phase; // the panel's last tick, and how long after a whole second of the run it came
     int _ticks;             // since the last pause
+    double _startedSound, _said = -1; // for the log: the start on the player's clock, and the last desired intensity in it
+    double? _songAt;                  // where in the song it is
     Scenario _scenario = new(null, null, null, Array.Empty<PastRun>());
 
     public LiveMusic(Preset preset, SongPlayer player, Action<string>? log = null)
@@ -76,6 +78,7 @@ public sealed class LiveMusic : IDisposable
                 _log(FormattableString.Invariant($"Run started {now - _started:0.00} s ago: {_scenario.Name}, best {_scenario.Best:0}, {_scenario.Length:0} s, {_scenario.Past.Count} earlier runs"));
             }
             if (_over) return;
+            _startedSound = _started + offset;
 
             double ran = Math.Max(monitor.AdvancedAt, _started), still = now - ran; // the timer may have stood still before the run
             if (still >= (reading != null ? PausedAfter : LostAfter))
@@ -108,6 +111,9 @@ public sealed class LiveMusic : IDisposable
             }
             _spm = reading?.Spm ?? _spm;
             _run.Feed(sound, reading?.Spm);
+            if (Math.Abs(_music.Intensity - _said) < 8) return;
+            _said = _music.Intensity;
+            _log(FormattableString.Invariant($"{RunTime(_player.Now)}  Desired {_said:0} at {_spm:0} SPM"));
         }
     }
 
@@ -134,6 +140,9 @@ public sealed class LiveMusic : IDisposable
         }
     }
 
+    string RunTime(double at) => FormattableString.Invariant($"{at - Heard - _startedSound,5:0.0} s");
+    static string SongTime(double song) => FormattableString.Invariant($"{(int)(song / 60)}:{song % 60:00.00}");
+
     /// <param name="sound">Both channels in turn. Called by the speakers, on their own thread.</param>
     public void Fill(float[] sound)
     {
@@ -147,6 +156,13 @@ public sealed class LiveMusic : IDisposable
             foreach (var instruction in _music.Feed(_player.Now))
             {
                 _player.Do(instruction);
+                if (instruction is PlayBar bar)
+                {
+                    if (_songAt is { } from && Math.Abs(from - bar.Beats[0]) > 0.001)
+                        _log(FormattableString.Invariant($"{RunTime(bar.At)}  Transition {SongTime(from)} > {SongTime(bar.Beats[0])}, energy {_music.EnergyAt(from):0} > {_music.EnergyAt(bar.Beats[0]):0}, desired {_music.Intensity:0}"));
+                    _songAt = bar.Beats[^1];
+                }
+                if (instruction is PlayClip) _songAt = null;
                 if (instruction is PlayClip clip) _log(FormattableString.Invariant($"{clip.Name}, {(clip.At - Heard - _player.Now):0.00} s from now, desired {_music.Intensity:0}"));
             }
             _player.Mix(sound);
