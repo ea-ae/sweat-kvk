@@ -11,12 +11,12 @@ sealed class TriggerDialog : SectionDialog
 
     /// <param name="changed">Called after every change.</param>
     /// <param name="play">Plays the trigger's sound.</param>
-    public TriggerDialog(Trigger trigger, Action changed, Action play) : base("Trigger settings", 440)
+    public TriggerDialog(Trigger trigger, Action changed, Action play) : base("Rule settings", 440)
     {
         (_trigger, _changed) = (trigger, changed);
 
         var hold = Slide("Hold time", 1, 15, 1, () => trigger.HoldFor, v => trigger.HoldFor = v, v => $"{v} s", "Minimum time the condition must hold");
-        var every = Slide("Interval", 5, 60, 5, () => trigger.RepeatEvery ?? UsualRepeat, v => trigger.RepeatEvery = v, v => $"{v} s", "Time between repeats");
+        var every = Slide("Interval", 1, 60, 1, () => trigger.RepeatEvery ?? UsualRepeat, v => trigger.RepeatEvery = v, v => $"{v} s", "Time between repeats");
         var plays = new SelectBox { Size = new Size(240, 30), Margin = new Padding(0, 3, 8, 3), Anchor = AnchorStyles.Left, AccessibleName = "Repeat" };
         plays.Picked += () =>
         {

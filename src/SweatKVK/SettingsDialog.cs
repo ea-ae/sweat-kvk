@@ -33,7 +33,7 @@ sealed class SettingsDialog : SectionDialog
         ShowFolder();
 
         var done = Theme.Label("", Theme.Green);
-        Section("Backup", "Triggers, profiles, volume and custom sounds in one file.",
+        Section("Backup", "Rules, profiles, volume and custom sounds in one file.",
             Line(Theme.Button("Export...", () => { if (export()) done.Text = "Exported"; }),
                 Theme.Button("Import...", () => { if (import()) { done.Text = "Imported"; ShowKeys(); } }), done));
 

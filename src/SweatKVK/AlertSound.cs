@@ -88,7 +88,8 @@ public static class AlertSound
     static SoundPlayer? _player;
     static MediaPlayer? _filePlayer;
     static bool _playerAlerts, _filePlayerAlerts; // whether they play an alert, rather than something the user asked to hear
-    static DateTime _busyUntil;
+    static Trigger? _fileOf; // whose file it plays
+    static readonly AlertQueue Queue = new();
     static int _stops;
     static readonly Dictionary<Trigger, MediaPlayer> Loops = new();
 
@@ -115,11 +116,10 @@ public static class AlertSound
         var samples = file ? null : await SamplesAsync(trigger);
         if (stops != _stops) return;
         var length = TimeSpan.FromSeconds(samples == null ? Count(trigger) : (double)samples.Length / Rate);
-        var now = DateTime.UtcNow;
-        var start = _busyUntil > now ? _busyUntil : now;
-        if (start - now > TimeSpan.FromSeconds(5)) return; // by then it would be old news
-        _busyUntil = start + length + TimeSpan.FromSeconds(0.1);
-        if (start > now) await Task.Delay(start - now);
+        if (file && _fileOf == trigger && _filePlayer?.PlaybackSession is { PlaybackState: MediaPlaybackState.Playing } playing
+            && playing.NaturalDuration - playing.Position > AlertQueue.Tail) return; // how long a file is only shows now
+        if (Queue.Add(trigger, length, DateTime.UtcNow) is not { } wait) return;
+        if (wait > TimeSpan.Zero) await Task.Delay(wait);
         if (stops != _stops) return; // the run is over by now
         if (samples == null) PlayFile(mainVolume, trigger, true);
         else PlaySamples(mainVolume, trigger, samples, true);
@@ -129,7 +129,7 @@ public static class AlertSound
     public static void StopAlerts()
     {
         _stops++;
-        _busyUntil = default;
+        Queue.Clear();
         if (_playerAlerts) _player?.Stop();
         if (_filePlayerAlerts) { _filePlayer?.Dispose(); _filePlayer = null; }
         _playerAlerts = _filePlayerAlerts = false;
@@ -179,7 +179,7 @@ public static class AlertSound
         if (!IsFile(trigger)) return false;
         _filePlayer?.Dispose();
         var player = _filePlayer = new MediaPlayer { Volume = Loudness(mainVolume, trigger) };
-        _filePlayerAlerts = alert;
+        (_filePlayerAlerts, _fileOf) = (alert, trigger);
         player.CommandManager.IsEnabled = false; // stay out of Windows' media controls
         int left = Count(trigger) - 1;
         player.MediaEnded += (_, _) => { if (left-- > 0) { player.PlaybackSession.Position = TimeSpan.Zero; player.Play(); } };

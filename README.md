@@ -18,7 +18,7 @@ The exe isn't signed, so Windows may ask before opening it: click **More info > 
 English only for now: the app finds your stats by reading the English labels on the session stats panel, using Windows'
 built-in text recognition. So KovaaK's and Windows both need to be in English.
 
-## Triggers
+## Rules
 
 Each row plays a sound when something happens in your run, for example when SPM drops below 85% of your best. You can
 watch SPM, accuracy, misses, kills per second and time to kill. The gear on a row has the rest: repeating, pitch, volume,

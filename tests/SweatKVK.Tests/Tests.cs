@@ -269,6 +269,40 @@ public class TriggerTests
         Assert.Equal(1, monitor.Fired);
     }
 
+    [Theory]
+    [InlineData(0.25)]
+    [InlineData(0.31)] // readings rarely fall on whole seconds
+    [InlineData(0.4)]
+    public void RepeatsEverySecondWithoutDrifting(double step)
+    {
+        var monitor = new RunMonitor();
+        var trigger = new Trigger { Metric = Metric.Spm, Value = 900, After = 5, Before = 50, RepeatEvery = 1 };
+        int times = Enumerable.Range(0, (int)(60 / step)).Count(i =>
+            monitor.Feed(new Reading((int)(i * step), 800, (int)(i * step), i), i * step, new[] { trigger }).Count > 0);
+        Assert.InRange(times, 44, 46);
+    }
+
+    // Seconds at which it is heard when it goes off every second for ten seconds.
+    static string Heard(double length, bool withAnother = false)
+    {
+        var (queue, start, one, other) = (new AlertQueue(), new DateTime(2026, 1, 1), new Trigger(), new Trigger());
+        return string.Join(" ", Enumerable.Range(0, 10).Select(second =>
+        {
+            var wait = queue.Add(one, TimeSpan.FromSeconds(length), start.AddSeconds(second));
+            if (withAnother) queue.Add(other, TimeSpan.FromSeconds(length), start.AddSeconds(second));
+            return second + wait?.TotalSeconds;
+        }).Where(at => at != null).Select(at => at!.Value.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture)));
+    }
+
+    [Fact]
+    public void ShortIntervalsNeverLagBehind()
+    {
+        Assert.Equal("0 1 2 3 4 5 6 7 8 9", Heard(0.5));
+        Assert.Equal("0 1 2 3 4 5 6 7 8 9", Heard(1.2)); // only its tail is cut off
+        Assert.Equal("0 2 4 6 8", Heard(2)); // a longer one is heard in full
+        Assert.Equal("0 1 2 3 4 5 6 7 8 9", Heard(0.3, true));
+    }
+
     [Fact]
     public void LoopsOnlyWhileItHolds()
     {

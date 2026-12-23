@@ -95,7 +95,7 @@ public class MainForm : Form
         _delete = Theme.Button("Delete profile", DeleteProfile);
         _about.Dock = DockStyle.Fill;
         _delete.Margin = _delete.Margin with { Right = 0 };
-        var add = Theme.Button("+ Add trigger", _table.AddTrigger);
+        var add = Theme.Button("+ Add rule", _table.AddTrigger);
         // Padded so that the buttons line up with the boxes above, on both sides.
         var under = new TableLayoutPanel { Dock = DockStyle.Bottom, Height = 46, ColumnCount = 4, RowCount = 1, BackColor = Theme.Panel, Padding = new Padding(11, 0, 11, 6) };
         for (int i = 0; i < 4; i++) under.ColumnStyles.Add(i == 1 ? new ColumnStyle(SizeType.Percent, 100) : new ColumnStyle(SizeType.AutoSize));
@@ -345,7 +345,7 @@ public class MainForm : Form
     {
         using var dialog = new OpenFileDialog { Filter = ExportFilter };
         if (dialog.ShowDialog(_front) != DialogResult.OK) return false;
-        if (MessageBox.Show(_front, "This replaces all your current triggers and profiles.", Text, MessageBoxButtons.OKCancel) != DialogResult.OK) return false;
+        if (MessageBox.Show(_front, "This replaces all your current rules and profiles.", Text, MessageBoxButtons.OKCancel) != DialogResult.OK) return false;
         try { Use(Settings.Import(dialog.FileName)); return true; }
         catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or System.Text.Json.JsonException)
         {
@@ -455,7 +455,7 @@ public class MainForm : Form
         var users = _settings.ScenariosUsing(_shown);
         _rename.Visible = _delete.Visible = !isDefault;
         bool never = _shown.Triggers.Any(t => t.Enabled && t.NeverPlays);
-        _about.Text = never ? "Invalid trigger: End must be after Start"
+        _about.Text = never ? "Invalid rule: End must be after Start"
             : isDefault ? "Default for all scenarios"
             : users.Count == 0 ? "Not assigned" : $"Used by {Scenarios(users.Count)}";
         _about.ForeColor = never ? Theme.Red : Theme.Muted;

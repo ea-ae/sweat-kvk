@@ -64,7 +64,7 @@ public class TriggerTable : DataGridView
         Columns[After].ToolTipText = "Run time in seconds";
         Columns[Before].ToolTipText = "Run time in seconds. Empty: end of run";
         Columns[Play].ToolTipText = "Preview";
-        Columns[More].ToolTipText = "Trigger settings";
+        Columns[More].ToolTipText = "Rule settings";
         Columns[Delete].ToolTipText = "Delete";
         ShowCellToolTips = true;
     }
@@ -435,7 +435,7 @@ public class TriggerTable : DataGridView
     {
         base.OnPaint(e);
         if (RowCount > 0) return;
-        TextRenderer.DrawText(e.Graphics, "No triggers", Font, ClientRectangle, Theme.Muted,
+        TextRenderer.DrawText(e.Graphics, "No rules", Font, ClientRectangle, Theme.Muted,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
     }
 

@@ -65,8 +65,14 @@ public class RunMonitor
             {
                 if (!_looping.Add(trigger)) continue;
             }
-            else if (_firedAt.TryGetValue(trigger, out var before) && !(now - before >= trigger.RepeatEvery)) continue;
-            _firedAt[trigger] = now;
+            double at = now;
+            if (!trigger.Loop && _firedAt.TryGetValue(trigger, out var before))
+            {
+                if (!(now - before >= trigger.RepeatEvery)) continue;
+                // Readings come a little late. Counting from when it was due keeps short intervals from getting longer.
+                if (now - before - trigger.RepeatEvery < 0.5) at = before + trigger.RepeatEvery.Value;
+            }
+            _firedAt[trigger] = at;
             fired.Add(trigger);
         }
         return fired;
