@@ -86,7 +86,10 @@ public static class AlertSound
     // Kept alive while the sound plays.
     static SoundPlayer? _player;
     static MediaPlayer? _filePlayer;
+    static bool _playerAlerts, _filePlayerAlerts; // whether they play an alert, rather than something the user asked to hear
     static DateTime _busyUntil;
+    static int _stops;
+    static readonly Dictionary<Trigger, MediaPlayer> Loops = new();
 
     public static bool IsBuiltIn(string sound) => sound == Voice || Names.Contains(sound) || Retired.Any(s => s.Name == sound);
 
@@ -97,46 +100,97 @@ public static class AlertSound
     /// <param name="mainVolume">From 0 to 100. The trigger's own volume is a part of it.</param>
     public static async Task PlayAsync(int mainVolume, Trigger trigger)
     {
-        if (!PlayFile(mainVolume, trigger)) PlaySamples(mainVolume, trigger, await SamplesAsync(trigger));
+        if (!PlayFile(mainVolume, trigger, false)) PlaySamples(mainVolume, trigger, await SamplesAsync(trigger), false);
     }
 
-    /// <summary>Plays once earlier queued sounds are done, so that triggers going off together are all heard.</summary>
+    /// <summary>
+    /// Plays an alert once earlier ones are done, so that triggers going off together are all heard.
+    /// Unlike a sound the user asked for, <see cref="StopAlerts"/> ends it.
+    /// </summary>
     public static async Task QueueAsync(int mainVolume, Trigger trigger)
     {
+        int stops = _stops;
         bool file = IsFile(trigger);
         var samples = file ? null : await SamplesAsync(trigger);
+        if (stops != _stops) return;
         var length = TimeSpan.FromSeconds(samples == null ? Count(trigger) : (double)samples.Length / Rate);
         var now = DateTime.UtcNow;
         var start = _busyUntil > now ? _busyUntil : now;
         if (start - now > TimeSpan.FromSeconds(5)) return; // by then it would be old news
         _busyUntil = start + length + TimeSpan.FromSeconds(0.1);
         if (start > now) await Task.Delay(start - now);
-        if (samples == null) PlayFile(mainVolume, trigger);
-        else PlaySamples(mainVolume, trigger, samples);
+        if (stops != _stops) return; // the run is over by now
+        if (samples == null) PlayFile(mainVolume, trigger, true);
+        else PlaySamples(mainVolume, trigger, samples, true);
     }
 
-    static bool IsFile(Trigger trigger) => !IsBuiltIn(trigger.Sound) && File.Exists(Settings.SoundPath(trigger.Sound));
+    /// <summary>Ends every alert at once, also looping ones and those still waiting for their turn.</summary>
+    public static void StopAlerts()
+    {
+        _stops++;
+        _busyUntil = default;
+        if (_playerAlerts) _player?.Stop();
+        if (_filePlayerAlerts) { _filePlayer?.Dispose(); _filePlayer = null; }
+        _playerAlerts = _filePlayerAlerts = false;
+        Loop(0, Array.Empty<Trigger>());
+    }
+
+    /// <summary>Keeps exactly these triggers' sounds going round, alongside anything else that plays.</summary>
+    public static void Loop(int mainVolume, IReadOnlyCollection<Trigger> wanted)
+    {
+        foreach (var old in Loops.Keys.Where(t => !wanted.Contains(t)).ToList())
+        {
+            Loops.Remove(old, out var player);
+            player!.Dispose();
+        }
+        foreach (var trigger in wanted)
+        {
+            if (Loops.TryGetValue(trigger, out var playing)) { playing.Volume = Loudness(mainVolume, trigger); continue; }
+            var player = Loops[trigger] = new MediaPlayer { Volume = Loudness(mainVolume, trigger), IsLoopingEnabled = true };
+            player.CommandManager.IsEnabled = false;
+            _ = StartLoopAsync(player, trigger);
+        }
+    }
+
+    static async Task StartLoopAsync(MediaPlayer player, Trigger trigger)
+    {
+        // A file goes round as it is. The short built-in sounds need a moment of rest in between.
+        MediaSource Generated(double[] samples) =>
+            MediaSource.CreateFromStream(new MemoryStream(ToWav(Join(samples, Silence(0.4)), 1)).AsRandomAccessStream(), "audio/wav");
+        bool file = IsFile(trigger);
+        var samples = file ? null : await SamplesAsync(trigger);
+        if (Loops.GetValueOrDefault(trigger) != player) return; // stopped meanwhile
+        if (file) player.MediaFailed += (_, _) => { if (file) { file = false; player.Source = Generated(Render(Names[0])); player.Play(); } };
+        player.Source = file ? FileSource(trigger) : Generated(samples!);
+        player.Play();
+    }
+
+    static MediaSource FileSource(Trigger trigger) => MediaSource.CreateFromUri(new Uri(Path.GetFullPath(Settings.SoundPath(trigger.Sound))));
+
+    public static bool IsFile(Trigger trigger) => !IsBuiltIn(trigger.Sound) && File.Exists(Settings.SoundPath(trigger.Sound));
 
     static int Count(Trigger trigger) => Math.Clamp(trigger.Times, 1, 10);
 
     static double Loudness(int mainVolume, Trigger trigger) => mainVolume / 100.0 * Math.Clamp(trigger.Volume, 0, 100) / 100;
 
-    static bool PlayFile(int mainVolume, Trigger trigger)
+    static bool PlayFile(int mainVolume, Trigger trigger, bool alert)
     {
         if (!IsFile(trigger)) return false;
         _filePlayer?.Dispose();
         var player = _filePlayer = new MediaPlayer { Volume = Loudness(mainVolume, trigger) };
+        _filePlayerAlerts = alert;
         player.CommandManager.IsEnabled = false; // stay out of Windows' media controls
         int left = Count(trigger) - 1;
         player.MediaEnded += (_, _) => { if (left-- > 0) { player.PlaybackSession.Position = TimeSpan.Zero; player.Play(); } };
-        player.MediaFailed += (_, _) => PlaySamples(mainVolume, trigger, Render(Names[0]));
-        player.Source = MediaSource.CreateFromUri(new Uri(Path.GetFullPath(Settings.SoundPath(trigger.Sound))));
+        player.MediaFailed += (_, _) => { if (_filePlayer == player) PlaySamples(mainVolume, trigger, Render(Names[0]), alert); };
+        player.Source = FileSource(trigger);
         player.Play();
         return true;
     }
 
-    static void PlaySamples(int mainVolume, Trigger trigger, double[] samples)
+    static void PlaySamples(int mainVolume, Trigger trigger, double[] samples, bool alert)
     {
+        _playerAlerts = alert;
         _player = new SoundPlayer(new MemoryStream(ToWav(samples, Loudness(mainVolume, trigger))));
         _player.Play();
     }

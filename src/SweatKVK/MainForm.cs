@@ -478,6 +478,7 @@ public class MainForm : Form
             while (true)
             {
                 int wait = 100; // reading takes about 20 ms on top
+                bool playing = false;
                 try
                 {
                     if (clock.Elapsed.TotalSeconds >= nextScan)
@@ -538,6 +539,7 @@ public class MainForm : Form
                         }
                         else
                         {
+                            playing = true;
                             var area = panel.Area;
                             area.Offset(game.Location);
                             double now = clock.Elapsed.TotalSeconds;
@@ -552,11 +554,14 @@ public class MainForm : Form
                             else
                             {
                                 misses = 0;
-                                foreach (var trigger in monitor.Feed(reading, now, _settings.ProfileFor(_playing).Triggers, _best))
+                                var fired = monitor.Feed(reading, now, _settings.ProfileFor(_playing).Triggers, _best);
+                                if (monitor.Interrupted) AlertSound.StopAlerts();
+                                foreach (var trigger in fired)
                                 {
-                                    _ = AlertSound.QueueAsync(_volume.Value, trigger);
+                                    if (!trigger.Loop) _ = AlertSound.QueueAsync(_volume.Value, trigger);
                                     _table.Flash(trigger);
                                 }
+                                AlertSound.Loop(_volume.Value, monitor.Looping);
                                 if (reading.Spm is { } spm)
                                 {
                                     _foundAt = now;
@@ -575,11 +580,21 @@ public class MainForm : Form
                     ShowStatus(Theme.Red, "Screen capture unavailable, retrying"); // e.g. lock screen or UAC prompt
                     wait = 1000;
                 }
+                if (!playing)
+                {
+                    // Left the game or its run, or alerts are off: even a long sound ends here.
+                    monitor.Interrupt();
+                    AlertSound.StopAlerts();
+                }
                 await Task.Delay(wait, stop);
             }
         }
         catch (OperationCanceledException) { }
         catch (Exception e) { ShowStatus(Theme.Red, "Stopped: " + e.Message); }
-        finally { if (IsHandleCreated) ClaimKeys(false); }
+        finally
+        {
+            AlertSound.StopAlerts();
+            if (IsHandleCreated) ClaimKeys(false);
+        }
     }
 }

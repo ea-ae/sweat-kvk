@@ -24,6 +24,8 @@ public class Trigger
     public int HoldFor { get; set; } = 1;
     /// <summary>Seconds after which it goes off again if the condition still holds, or null for once per run.</summary>
     public int? RepeatEvery { get; set; }
+    /// <summary>Plays without a break for as long as the condition holds. Goes before RepeatEvery.</summary>
+    public bool Loop { get; set; }
     /// <summary>Semitones up or down.</summary>
     public int Pitch { get; set; }
     /// <summary>How often the sound plays each time it goes off.</summary>

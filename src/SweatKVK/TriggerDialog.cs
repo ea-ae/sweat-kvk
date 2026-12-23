@@ -17,28 +17,37 @@ sealed class TriggerDialog : SectionDialog
 
         var hold = Slide("Holds for", 1, 15, 1, () => trigger.HoldFor, v => trigger.HoldFor = v, v => $"{v} s", "How long it has to stay that way before the sound plays");
         var every = Slide("Every", 5, 60, 5, () => trigger.RepeatEvery ?? UsualRepeat, v => trigger.RepeatEvery = v, v => $"{v} s", "Counted from the last time it played");
-        var repeat = new Toggle { Text = "Play again if it's still that way", AutoSize = true, Checked = trigger.RepeatEvery != null, Margin = new Padding(0, 6, 0, 4) };
-        repeat.CheckedChanged += (_, _) => { trigger.RepeatEvery = repeat.Checked ? UsualRepeat : null; Changed(); };
-        _refreshes.Add(() => every.Visible = trigger.RepeatEvery != null);
-
+        var plays = new SelectBox { Size = new Size(240, 30), Margin = new Padding(0, 3, 8, 3), Anchor = AnchorStyles.Left, AccessibleName = "Plays" };
+        plays.Picked += () =>
+        {
+            Commit();
+            (trigger.RepeatEvery, trigger.Loop) = (plays.Index == 1 ? trigger.RepeatEvery ?? UsualRepeat : null, plays.Index == 2);
+            Changed();
+        };
+        _refreshes.Add(() =>
+        {
+            plays.SetItems(new[] { "Once per run", "Again and again while it holds", "On a loop while it holds" }, trigger.Loop ? 2 : trigger.RepeatEvery != null ? 1 : 0);
+            every.Visible = plays.Index == 1;
+        });
         Section("When it plays", "",
             Line(List(TriggerTable.When, 170), List(TriggerTable.Is, 90), Box(TriggerTable.Value)),
             Line(Caption("From"), Box(TriggerTable.After), Caption("Until", 44), Box(TriggerTable.Before)),
-            hold, repeat, every);
+            hold, Line(Caption("Plays"), plays), every);
 
         var say = Input("What the voice says", 290, () => trigger.Say, text => { if (text.Trim() != "") trigger.Say = text.Trim(); });
         say.MaxLength = 100;
         var voice = Line(Caption("Says"), say);
         var pitch = Slide("Pitch", -12, 12, 1, () => trigger.Pitch, v => trigger.Pitch = v, v => v == 0 ? "normal" : v.ToString("+0;-0"), "Higher is also quicker", play);
+        var times = Slide("Times", 1, 10, 1, () => trigger.Times, v => trigger.Times = v, v => $"{v}\u00D7", "How often the sound plays in a row", play);
         _refreshes.Add(() =>
         {
+            times.Visible = !(trigger.Loop && AlertSound.IsFile(trigger)); // goes round anyway
             voice.Visible = trigger.Sound == AlertSound.Voice;
             pitch.Visible = AlertSound.IsBuiltIn(trigger.Sound); // files play as they are
         });
         Section("Sound", "",
             Line(List(TriggerTable.Sound, 200), Theme.Button("\u25B6  Hear it", () => { Commit(); play(); })),
-            voice, pitch,
-            Slide("Times", 1, 10, 1, () => trigger.Times, v => trigger.Times = v, v => $"{v}\u00D7", "How often the sound plays in a row", play),
+            voice, pitch, times,
             Slide("Volume", 0, 100, 5, () => trigger.Volume, v => trigger.Volume = v, v => $"{v}%", "A part of the main volume", play));
 
         AddClose();

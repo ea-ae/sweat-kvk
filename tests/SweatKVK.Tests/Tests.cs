@@ -270,6 +270,49 @@ public class TriggerTests
     }
 
     [Fact]
+    public void LoopsOnlyWhileItHolds()
+    {
+        var monitor = new RunMonitor();
+        var trigger = new Trigger { Metric = Metric.Spm, Value = 900, After = 5, Before = 40, Loop = true };
+        var on = Enumerable.Range(0, 240).Where(i => // good again from 20 to 30 seconds, and one misread at 10
+        {
+            monitor.Feed(new Reading(i / 4, i is >= 80 and < 120 or 40 ? 950 : 800, i / 4, i / 2), i * 0.25, new[] { trigger });
+            return monitor.Looping.Count > 0;
+        }).Select(i => i / 4).Distinct().ToList();
+        Assert.Equal(Enumerable.Range(5, 16).Concat(Enumerable.Range(31, 9)), on);
+        Assert.Equal(1, monitor.Fired);
+    }
+
+    [Theory]
+    [InlineData(false)] // finished or paused: the timer stands still
+    [InlineData(true)]  // started over: the counters drop
+    public void SoundsStopWithTheRun(bool restart)
+    {
+        var monitor = new RunMonitor();
+        var trigger = new Trigger { Metric = Metric.Spm, Value = 900, After = 2, Loop = true };
+        void Feed(int i, int seconds, int shots) => monitor.Feed(new Reading(seconds, 800, shots, shots), i * 0.25, new[] { trigger });
+        for (int i = 0; i < 80; i++)
+        {
+            Feed(i, i / 4, i / 4);
+            if (i > 4) Assert.False(monitor.Interrupted);
+        }
+        Assert.Single(monitor.Looping);
+        var stopped = Enumerable.Range(80, 10).Any(i => { Feed(i, restart ? i / 4 : 19, restart ? 0 : 19); return monitor.Interrupted && monitor.Looping.Count == 0; });
+        Assert.True(stopped);
+    }
+
+    [Fact]
+    public void LoopStopsWhenItsProfileIsNoLongerUsed()
+    {
+        var monitor = new RunMonitor();
+        var trigger = new Trigger { Metric = Metric.Spm, Value = 900, After = 2, Loop = true };
+        for (int i = 0; i < 40; i++) monitor.Feed(new Reading(i / 4, 800, i / 4, i / 4), i * 0.25, new[] { trigger });
+        Assert.Single(monitor.Looping);
+        monitor.Feed(new Reading(10, 800, 10, 10), 10, Array.Empty<Trigger>());
+        Assert.Empty(monitor.Looping);
+    }
+
+    [Fact]
     public void SilentOnceIntervalIsOver()
     {
         var monitor = new RunMonitor();

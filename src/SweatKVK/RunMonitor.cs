@@ -16,6 +16,13 @@ public class RunMonitor
     int? _shots, _kills, _runStart, _restartTimer;
     readonly Dictionary<Trigger, double> _holdsSince = new();
     readonly Dictionary<Trigger, double> _firedAt = new();
+    readonly HashSet<Trigger> _looping = new(), _doubted = new();
+
+    /// <summary>The looping triggers whose sound should be heard now.</summary>
+    public IReadOnlyCollection<Trigger> Looping => _looping;
+
+    /// <summary>The last reading showed that the run ended, paused or started over, so its sounds should stop.</summary>
+    public bool Interrupted { get; private set; }
 
     /// <summary>How many triggers went off in this run.</summary>
     public int Fired => _firedAt.Count;
@@ -28,26 +35,50 @@ public class RunMonitor
     public List<Trigger> Feed(Reading reading, double now, IEnumerable<Trigger> triggers, double? bestSpm = null)
     {
         var fired = new List<Trigger>();
+        Interrupted = false;
         if (!AcceptTimer(reading, now)) return fired;
         DetectRestart(reading);
 
         if (now - _advancedAt >= FrozenAfter || _restartTimer != null)
         {
+            // A restart isn't certain until the next reading, but a timer that stands still is.
+            if (_restartTimer == null) Interrupt();
             _holdsSince.Clear();
             return fired;
         }
-        foreach (var trigger in triggers.Where(t => t.Enabled))
+        var active = triggers.Where(t => t.Enabled).ToList();
+        _looping.RemoveWhere(t => !t.Loop || !active.Contains(t) || RunSeconds is { } at && !t.Covers(at)); // also after switching profiles
+        foreach (var trigger in active)
         {
             var holds = trigger.Holds(reading, bestSpm);
-            if (holds == false) _holdsSince.Remove(trigger);
+            if (holds == true) _doubted.Remove(trigger);
+            if (holds == false)
+            {
+                if (_looping.Contains(trigger) && _doubted.Add(trigger)) continue; // a single misread number doesn't break the loop
+                _holdsSince.Remove(trigger);
+                _looping.Remove(trigger);
+            }
             if (holds != true) continue; // unread is no evidence either way
             _holdsSince.TryAdd(trigger, now);
             if (now - _holdsSince[trigger] < Math.Max(1, trigger.HoldFor) || RunSeconds is not { } run || !trigger.Covers(run)) continue;
-            if (_firedAt.TryGetValue(trigger, out var before) && !(now - before >= trigger.RepeatEvery)) continue;
+            if (trigger.Loop)
+            {
+                if (!_looping.Add(trigger)) continue;
+            }
+            else if (_firedAt.TryGetValue(trigger, out var before) && !(now - before >= trigger.RepeatEvery)) continue;
             _firedAt[trigger] = now;
             fired.Add(trigger);
         }
         return fired;
+    }
+
+    /// <summary>Call when the game is no longer being read. Conditions then have to hold anew.</summary>
+    public void Interrupt()
+    {
+        Interrupted = true;
+        _holdsSince.Clear();
+        _looping.Clear();
+        _doubted.Clear();
     }
 
     bool AcceptTimer(Reading reading, double now)
@@ -63,7 +94,7 @@ public class RunMonitor
             }
             if (reading.SessionSeconds < _last?.SessionSeconds) StartRun(_pendingTimer.SessionSeconds, reading);
             _advancedAt = now;
-            _holdsSince.Clear();
+            Interrupt();
         }
         else if (reading.SessionSeconds > _last.SessionSeconds)
         {
@@ -107,7 +138,7 @@ public class RunMonitor
         _restartTimer = null;
         _shots = reading.Shots;
         _kills = reading.Kills;
-        _holdsSince.Clear();
+        Interrupt();
         _firedAt.Clear();
     }
 
