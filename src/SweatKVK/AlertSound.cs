@@ -6,7 +6,7 @@ using Windows.Media.SpeechSynthesis;
 
 namespace SweatKVK;
 
-/// <summary>Built-in sounds, all generated, and playback of those, of Windows' voice and of sound files.</summary>
+/// <summary>Built-in sounds, generated except for the pipe, and playback of those, of Windows' voice and of sound files.</summary>
 public static class AlertSound
 {
     const int Rate = 44100;
@@ -34,6 +34,7 @@ public static class AlertSound
         ("Horn", 1, () => Join(Honk(0.12), Silence(0.05), Honk(0.12), Silence(0.05), Honk(0.7))),
         ("Boing", 1, Boing),
         ("Dubstep intro", 1, Dubstep),
+        ("Metal pipe", 1, () => Recording("pipe.wav")),
     };
 
     // No longer offered, but still played for triggers that already use them.
@@ -259,6 +260,14 @@ public static class AlertSound
             at += 8 + size + size % 2;
         }
         return null;
+    }
+
+    static double[] Recording(string resource)
+    {
+        using var stream = typeof(AlertSound).Assembly.GetManifestResourceStream(resource)!;
+        using var copy = new MemoryStream();
+        stream.CopyTo(copy);
+        return FromWav(copy.ToArray())!;
     }
 
     // ---- Making sounds

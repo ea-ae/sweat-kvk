@@ -364,7 +364,7 @@ public class AlertSoundTests
     {
         var samples = AlertSound.Shape(AlertSound.Render(name), 0, AlertSound.UsualTimes(name));
         Assert.InRange(samples.Max(Math.Abs), 0.2, 0.95);
-        Assert.InRange(samples.Length / 44100.0, 0.1, name is "Sad trombone" or "Dubstep intro" ? 3 : 1.25); // jokes need their time
+        Assert.InRange(samples.Length / 44100.0, 0.1, name is "Metal pipe" ? 4.6 : name is "Sad trombone" or "Dubstep intro" ? 3 : 1.25); // jokes need their time
     });
 
     [Fact]
