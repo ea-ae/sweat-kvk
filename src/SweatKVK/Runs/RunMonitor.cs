@@ -259,11 +259,11 @@ public class RunMonitor
     void FirstShots(Reading reading, int shots, double now)
     {
         Waiting = false;
+        _spm = null; // the 0 of the wait says nothing about the first real one
         if (_before.Shots > FreshRunShots && shots >= _before.Shots && reading.Kills >= _before.Kills)
         {
             // The panel was only covered: it is still the run before.
             Runs++;
-            _spm = null;
             (_shots, _kills, _runStart, RunStartedAt, StartSeen, _assumed, _joined, _stood, _placed) = _before;
             _waited = false;
         }

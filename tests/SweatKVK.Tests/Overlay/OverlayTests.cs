@@ -223,6 +223,25 @@ public class OverlayTests
         Assert.Equal("null", overlay.State);
     }
 
+    [Theory]
+    [InlineData(0.12), InlineData(0.52)]
+    public void TheFirstSpmAfterAWaitCountsAtOnce(double every)
+    {
+        using var overlay = new Overlay();
+        overlay.Follow("a", 1000, null);
+        Part(overlay, 500, 0, 12, every);
+        double shot = 0;
+        for (double t = 0; t < 21; t += every, _now += every)
+        {
+            // A kill is worth 100 here, which makes 300 SPM after 20 seconds.
+            bool waits = t < 20;
+            if (!waits && shot == 0) shot = t;
+            _monitor.Feed(waits ? new Reading(512 + (int)t, null, null, null) : new Reading(512 + (int)t, 300, 1, 1, 100, 0.1, Math.Round(shot, 3), 0), _now);
+            overlay.Feed(_monitor);
+            if (!waits && t >= shot + every * 0.9) Assert.Equal(300, Read(overlay).GetProperty("spm").GetInt32());
+        }
+    }
+
     // Seen in the recording: looking away between the end of a run and the next one brought the old graph back for a moment.
     [Theory]
     [InlineData(0.12), InlineData(0.52)]
