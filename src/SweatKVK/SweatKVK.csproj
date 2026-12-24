@@ -23,7 +23,7 @@
   </Target>
   <ItemGroup>
     <EmbeddedResource Include="app.ico" LogicalName="app.ico" />
-    <EmbeddedResource Include="pipe.wav" LogicalName="pipe.wav" />
-    <EmbeddedResource Include="overlay.html" LogicalName="overlay.html" />
+    <EmbeddedResource Include="Alerts\pipe.wav" LogicalName="pipe.wav" />
+    <EmbeddedResource Include="Overlay\overlay.html" LogicalName="overlay.html" />
   </ItemGroup>
 </Project>
