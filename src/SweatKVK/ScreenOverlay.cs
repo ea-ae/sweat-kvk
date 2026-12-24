@@ -47,7 +47,7 @@ public sealed class ScreenOverlay : Form
             overlay._view.CoreWebView2.Settings.IsReputationCheckingRequired = false; // the page is our own
             return overlay;
         }
-        catch (Exception e) when (e is WebView2RuntimeNotFoundException or COMException or IOException or UnauthorizedAccessException or InvalidOperationException)
+        catch (Exception e) when (e is WebView2RuntimeNotFoundException or COMException or IOException or UnauthorizedAccessException or InvalidOperationException or DllNotFoundException or BadImageFormatException)
         {
             overlay.Dispose();
             throw new IOException(e is WebView2RuntimeNotFoundException ? "Needs Microsoft Edge WebView2 Runtime" : "Couldn't open the overlay: " + e.Message, e);

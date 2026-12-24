@@ -42,6 +42,9 @@ public class MainForm : Form
     Overlay? _overlay;      // only while it is on, in OBS or on the screen
     readonly Dictionary<int, ScreenOverlay> _screens = new(); // by id of the overlay, also while the keybind hides them
     readonly HashSet<int> _opening = new();
+    // On its own, as watching the game can wait a second and they must be gone at once when it isn't in front.
+    readonly System.Windows.Forms.Timer _screenTimer = new() { Interval = 50 };
+    IReadOnlySet<uint> _games = new HashSet<uint>(); // process ids of KovaaK's
     double? _length;        // of a run of this scenario, in seconds
     Task<string?> _musicChange = Task.FromResult<string?>(null);
     bool _finding;          // the best is still being looked up
@@ -148,6 +151,8 @@ public class MainForm : Form
         if (_settings.Overlays.Any(o => o.ObsOn || o.ScreenOn)) Shown += async (_, _) => { if (await OverlaysChangedAsync() is { } problem) ShowStatus(Theme.Red, "Overlay: " + problem); };
         // Going back to the game: a half-typed number counts, and the volume is saved.
         Deactivate += (_, _) => { _table.EndEdit(); Save(); };
+        _screenTimer.Tick += (_, _) => FollowGame();
+        _screenTimer.Start();
         FormClosing += (_, _) => { _table.EndEdit(); _stop.Cancel(); Save(); };
     }
 
@@ -413,8 +418,16 @@ public class MainForm : Form
         return problem;
     }
 
-    async Task ToggleOverlayAsync()
+    /// <summary>Shows the overlays on the screen only while the game is in front.</summary>
+    void FollowGame()
     {
+        if (_screens.Count == 0) return;
+        var front = _settings.ScreenHidden ? null : GameScreen.ActiveArea(_games);
+        foreach (var (id, screen) in _screens)
+            if (_settings.Overlays.Find(o => o.Id == id) is { } look) screen.Follow(look.ScreenOn ? front : null, look);
+    }
+
+    async Task ToggleOverlayAsync()    {
         _settings.ToggleScreen();
         if (await OverlaysChangedAsync() != null) Say("Overlay failed"); // otherwise it can be seen
     }
@@ -466,6 +479,7 @@ public class MainForm : Form
         // These belong to this PC.
         (imported.GameFolder, imported.MusicOn, imported.Song) = (_settings.GameFolder, _settings.MusicOn, _settings.Song);
         imported.KeepOverlaysOn(_settings);
+        imported.ReadEvery = _settings.ReadEvery;
         imported.KeepKeys(_settings);
         _settings = imported;
         _tabs.Tag = null; // the tabs belong to the old profiles
@@ -607,7 +621,7 @@ public class MainForm : Form
 
             while (true)
             {
-                int wait = 100; // reading takes about 20 ms on top
+                int wait = _settings.ReadEvery; // reading takes about 20 ms on top
                 bool playing = false, away = false;
                 try
                 {
@@ -636,8 +650,7 @@ public class MainForm : Form
 
                     var front = GameScreen.ActiveArea(kovaaks);
                     ClaimKeys(front != null);
-                    foreach (var (id, screen) in _screens)
-                        if (_settings.Overlays.Find(o => o.Id == id) is { } look) screen.Follow(look.ScreenOn && !_settings.ScreenHidden ? front : null, look);
+                    _games = kovaaks;
                     if (kovaaks.Count > 0) _overlay?.Follow(_playing, _best, _pace, _length);
                     if (!_settings.Enabled && _music == null && _overlay == null)
                     {
@@ -737,6 +750,7 @@ public class MainForm : Form
         {
             AlertSound.StopAlerts();
             StopMusic();
+            _screenTimer.Dispose();
             foreach (var screen in _screens.Values) screen.Dispose();
             _overlay?.Dispose();
             if (IsHandleCreated) ClaimKeys(false);

@@ -31,6 +31,10 @@ public class Settings
     /// <summary>Game folder picked by hand, or null to find it through Steam.</summary>
     public string? GameFolder { get; set; }
 
+    public static readonly int[] ReadChoices = { 100, 200, 300, 500 };
+    /// <summary>Milliseconds between two readings of the screen.</summary>
+    public int ReadEvery { get; set; } = ReadChoices[0];
+
     /// <summary>Keybind such as "Ctrl+F9" that turns alerts on or off, or null for none.</summary>
     public string? AlertsKey { get; set; }
 
@@ -225,6 +229,7 @@ public class Settings
         var settings = JsonSerializer.Deserialize<Settings>(json, Json) ?? new();
         settings.Profiles = settings.Profiles?.Where(p => p?.Triggers != null).ToList() ?? new();
         settings.ScenarioProfiles ??= new();
+        settings.ReadEvery = Math.Clamp(settings.ReadEvery, ReadChoices[0], ReadChoices[^1]);
         if (settings.Profiles.Count == 0) settings.Profiles.Add(new Profile());
         settings.Overlays = settings.Overlays?.Where(o => o != null).DistinctBy(o => o.Id).OrderBy(o => o.Id).ToList() ?? new();
         if (settings.Overlays.FirstOrDefault()?.Id != 1) settings.Overlays.Insert(0, new OverlayLook());

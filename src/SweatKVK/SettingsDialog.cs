@@ -32,10 +32,16 @@ sealed class SettingsDialog : SectionDialog
             folder, Line(Theme.Button("Change...", () => { choose(); ShowFolder(); }), automatic));
         ShowFolder();
 
-        var done = Theme.Label("", Theme.Green);
-        Section("Backup", "Rules, profiles, volume and custom sounds in one file.",
+        var interval = new SelectBox { Size = new Size(150, 30), Margin = new Padding(0, 3, 8, 3), AccessibleName = "Reading interval" };
+        void ShowInterval() => interval.SetItems(Settings.ReadChoices.Select((ms, i) => i == 0 ? $"{ms} ms (default)" : $"{ms} ms"),
+            Math.Max(0, Array.FindLastIndex(Settings.ReadChoices, ms => ms <= current().ReadEvery)));
+        interval.Picked += () => current().ReadEvery = Settings.ReadChoices[interval.Index];
+        ShowInterval();
+        Section("Reading interval", "How often the screen is read. Longer uses less CPU, but alerts, music and overlays react later.", interval);
+
+        var done = Theme.Label("", Theme.Green);        Section("Backup", "Rules, profiles, volume and custom sounds in one file.",
             Line(Theme.Button("Export...", () => { if (export()) done.Text = "Exported"; }),
-                Theme.Button("Import...", () => { if (import()) { done.Text = "Imported"; ShowKeys(); MusicShown(); OverlaysShown(); } }), done));
+                Theme.Button("Import...", () => { if (import()) { done.Text = "Imported"; ShowKeys(); ShowInterval(); MusicShown(); OverlaysShown(); } }), done));
 
         Page("Music");
         MusicPage(current, musicChanged);

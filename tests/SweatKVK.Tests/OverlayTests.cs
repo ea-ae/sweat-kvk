@@ -234,6 +234,13 @@ public class OverlayTests
         Assert.Equal((true, false), (imported.Overlays[0].ObsOn, imported.Overlays[1].ScreenOn));
     }
 
+    [Theory]
+    [InlineData("{}", 100)]
+    [InlineData("{\"ReadEvery\":300}", 300)]
+    [InlineData("{\"ReadEvery\":0}", 100)]
+    [InlineData("{\"ReadEvery\":60000}", 500)]
+    public void ReadsAtASaneInterval(string saved, int every) => Assert.Equal(every, Settings.Parse(saved).ReadEvery);
+
     [Fact]
     public void KeepsADefaultOverlayThatCanBeReset()
     {
