@@ -10,7 +10,7 @@
 <script>
 // Drawn in units of this size and scaled to the browser source, whatever that is.
 const W = 560, H = 230;
-const LEFT = 12, RIGHT = 392, TOP = 46, BOTTOM = 210; // the graph
+const LEFT = 12, RIGHT = 392, TOP = 84, BOTTOM = 214; // the graph, with room for the numbers above
 const COLUMN = 418;  // where the labels stay once the lines have reached the right
 const LEAN = 0.25;   // how far the numbers lean, like the keys of the input-overlay presets
 const FIRST = 3;     // SPM means nothing before this second
@@ -22,15 +22,32 @@ let shown = null; // what is on screen now, which glides to the state
 
 const clamp = (v, low, high) => Math.max(low, Math.min(high, v));
 
-/** Pale gold well below the PB, full gold at it, and deeper above. */
-function gold(share) {
-  const mix = (a, b, k) => `rgb(${a.map((v, i) => Math.round(v + (b[i] - v) * clamp(k, 0, 1)))})`;
-  return share < 1 ? mix([196, 176, 122], [255, 205, 50], (share - 0.88) / 0.12) : mix([255, 205, 50], [255, 176, 0], (share - 1) / 0.04);
+/** Light gold while behind the PB run, gold while ahead of it, and richer on pace for a new PB. */
+function gold(ahead, record) {
+  const mix = (a, b, k) => a.map((v, i) => v + (b[i] - v) * k);
+  return `rgb(${mix(mix([250, 218, 110], [255, 212, 48], ahead), [255, 193, 7], record).map(Math.round)})`;
+}
+
+/** The SPM of the PB run at a second, or its final one if that isn't known. */
+function ghostAt(s, time) {
+  if (!s.pace) return s.best;
+  const next = s.pace.findIndex(p => p[0] >= time);
+  if (next <= 0) return s.pace[next < 0 ? s.pace.length - 1 : 0][1];
+  const [a, b] = [s.pace[next - 1], s.pace[next]];
+  return a[1] + (b[1] - a[1]) * (time - a[0]) / (b[0] - a[0]);
+}
+
+/** Whether a run is ahead of the PB run, and on pace for a new PB. What it was before stays until the difference is clear. */
+function standing(s, time, spm, before = [0, 0]) {
+  if (!s.best) return [1, 0];
+  const over = (limit, was) => spm >= limit * (was ? 0.996 : 1.002) ? 1 : 0;
+  const record = time >= 8 ? over(s.best, before[1]) : 0;
+  return [record || (time >= 8 ? over(ghostAt(s, time), before[0]) : 0), record];
 }
 
 /** The range of SPM in the graph. Around the PB, as the first seconds of a run can be absurdly high or low. */
 function rangeOf(s) {
-  const values = [...s.points, ...(s.pace || []).filter(p => p[0] >= 8)].map(p => p[1]);
+  const settled = s.points.filter(p => p[0] >= 8), values = [...(settled.length ? settled : s.points), ...(s.pace || []).filter(p => p[0] >= 8)].map(p => p[1]);
   if (s.best) return [clamp(Math.min(s.best, ...values) * 0.97, s.best * 0.5, s.best * 0.8), clamp(Math.max(s.best, ...values) * 1.03, s.best * 1.1, s.best * 1.35)];
   const middle = [...values].sort((a, b) => a - b)[values.length >> 1] || 1;
   return [clamp(Math.min(...values) * 0.95, middle * 0.5, middle * 0.85), clamp(Math.max(...values) * 1.05, middle * 1.1, middle * 1.5)];
@@ -85,6 +102,33 @@ function dot(x, y, radius, color) {
   g.strokeStyle = EDGE; g.lineWidth = 1.5; g.stroke();
 }
 
+/** The lead over the PB run: a hint of gold with slanted bars, like the keys. Flat and still, which suits the bitrate of a stream. */
+function lead(s, v, x, y) {
+  const points = [...v.trail, [v.time, v.spm]];
+  let start = points.length - 1;
+  while (start > 0 && points[start - 1][1] > ghostAt(s, points[start - 1][0])) start--;
+  const part = points.slice(start);
+  if (part.length < 2) return;
+  const area = trace([...part.map(p => [x(p[0]), y(p[1])]), ...part.map(p => [x(p[0]), y(ghostAt(s, p[0]))]).reverse()]);
+  g.save();
+  g.clip(area);
+  g.fillStyle = '#ffd84a';
+  g.globalAlpha = 0.08 * v.record;
+  g.fillRect(0, 0, W, H);
+  g.globalAlpha = 0.16 * v.record;
+  for (let at = -LEAN * H; at < W; at += 15) {
+    g.beginPath(); g.moveTo(at + LEAN * H, 0); g.lineTo(at + LEAN * H + 5, 0); g.lineTo(at + 5, H); g.lineTo(at, H); g.fill();
+  }
+  g.restore();
+}
+
+/** A light band that passes over the number. */
+function glint(color, clock) {
+  const at = (clock % 2) / 1.1 * 190 - 40, band = g.createLinearGradient(at - 22, 0, at + 22, 12);
+  band.addColorStop(0, color); band.addColorStop(0.5, '#fffdf0'); band.addColorStop(1, color);
+  return band;
+}
+
 function draw(s, v, glide) {
   const w = Math.round(innerWidth * devicePixelRatio), h = Math.round(innerHeight * devicePixelRatio);
   if (canvas.width !== w || canvas.height !== h) [canvas.width, canvas.height] = [w, h];
@@ -94,62 +138,56 @@ function draw(s, v, glide) {
   g.setTransform(scale, 0, 0, scale, 0, 0);
   g.lineJoin = g.lineCap = 'round';
 
-  // The run fills the width from its 30th second on, and gets denser after that.
+  // The width is the length of the PB run, or a minute if that isn't known.
   const x = t => LEFT + (RIGHT - LEFT) * clamp((t - FIRST) / (v.span - FIRST), 0, 1);
   const y = n => BOTTOM - (BOTTOM - TOP) * clamp((n - v.low) / (v.high - v.low), 0, 1);
   const yAccuracy = n => BOTTOM - (BOTTOM - TOP) * clamp((n - v.lowAccuracy) / (102 - v.lowAccuracy), 0, 1);
 
-  // The pace of the PB run, faint enough to look past.
-  if (s.pace) {
-    const line = curve(s.pace.filter(p => p[0] <= v.span).map(p => [x(p[0]), y(p[1])]));
-    g.globalAlpha = 0.35; stroke(line, EDGE, 3.5);
-    g.globalAlpha = 0.6; stroke(line, GREY, 1.5);
-    g.globalAlpha = 1;
-  }
+  // The PB run is there from start to end, and lights up as far as this run has come.
   if (s.best) {
-    const line = trace([[LEFT - 8, y(s.best)], [COLUMN - 8, y(s.best)]]);
-    stroke(line, EDGE, 5); stroke(line, GREY, 2.5);
+    const ghost = (s.pace || [[FIRST, s.best], [v.span, s.best]]), done = ghost.filter(p => p[0] < v.time);
+    const all = curve(ghost.map(p => [x(p[0]), y(p[1])]));
+    g.globalAlpha = 0.45; stroke(all, EDGE, 4.5);
+    g.globalAlpha = 0.6; stroke(all, GREY, 1.75);
+    g.globalAlpha = 1;
+    if (s.spm != null && done.length) {
+      const now = [x(v.time), y(ghostAt(s, v.time))];
+      stroke(curve([...done.map(p => [x(p[0]), y(p[1])]), now]), '#fff', 2.25);
+      dot(...now, 3.5, '#fff');
+    }
   }
+  const pbLabel = () => s.best && text('PB ' + Math.round(s.best), COLUMN, y(s.pace ? s.pace[s.pace.length - 1][1] : s.best), 25, GREY);
   if (s.spm == null) { // no run yet
-    if (s.best) text('PB ' + Math.round(s.best), COLUMN, y(s.best), 25, GREY);
+    pbLabel();
     return;
   }
+  const spm = [...v.trail, [v.time, v.spm, v.accuracy, v.ahead, v.record]], at = spm.map(p => [x(p[0]), y(p[1])]), last = spm.length - 1;
+  const from = at[0][0], to = at[last][0], color = gold(v.ahead, v.record), effects = s.effects !== false && v.record > 0.01;
+  if (effects) lead(s, v, x, y);
+  // Thin where the run began and thick at its end, and one colour at a time.
+  for (const [ink, more] of [[EDGE, 3], [color, 0]])
+    for (let i = 1; i <= last; i++) {
+      const width = 1.8 + 4.4 * Math.pow((at[i][0] - from) / Math.max(1, to - from), 1.3);
+      stroke(i < last ? corner(at[i - 1], at[i], at[i + 1]) : trace([[(at[i - 1][0] + at[i][0]) / 2, (at[i - 1][1] + at[i][1]) / 2], at[i]]), ink, width + more);
+    }
   if (v.accuracy != null) {
     const line = curve([...v.trail.filter(p => p[2] != null).map(p => [x(p[0]), yAccuracy(p[2])]), [x(v.time), yAccuracy(v.accuracy)]]);
-    stroke(line, EDGE, 5); stroke(line, CYAN, 2.5);
+    stroke(line, EDGE, 4.5); stroke(line, CYAN, 2.5);
   }
-  const spm = [...v.trail, [v.time, v.spm]], at = spm.map(p => [x(p[0]), y(p[1])]), last = spm.length - 1;
-  const shade = i => gold(s.best ? spm[i][1] / s.best : 1);
-  stroke(curve(at), EDGE, 8);
-  if (last > 0) {
-    const middle = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
-    stroke(trace([at[0], middle(at[0], at[1])]), shade(0), 5);
-    for (let i = 1; i < last; i++) stroke(corner(at[i - 1], at[i], at[i + 1]), shade(i), 5);
-    stroke(trace([middle(at[last - 1], at[last]), at[last]]), shade(last), 5);
-  }
-  const color = gold(s.best ? v.spm / s.best : 1), end = x(v.time);
+  const end = x(v.time);
   if (v.accuracy != null) dot(end, yAccuracy(v.accuracy), 4.5, CYAN);
   dot(end, y(v.spm), 7, color);
 
-  // The numbers follow the ends of their lines, and make room for the PB once they are next to it. SPM is above the PB's
-  // label if it is above the PB, but doesn't change sides for a hair's breadth.
-  const share = s.best ? v.spm / s.best : 1;
-  if (v.above == null || Math.abs(share - 1) > 0.005) v.above = share >= 1;
-  const beside = Math.min(end + 18, COLUMN), side = v.above ? -1 : 1;
-  let ySpm = y(v.spm), yAcc = v.accuracy != null ? yAccuracy(v.accuracy) : 0;
-  if (s.best && beside + 125 > COLUMN) {
-    const pb = y(s.best);
-    ySpm = v.above ? Math.min(ySpm, pb - 39) : Math.max(ySpm, pb + 39);
-    yAcc = v.above ? Math.max(yAcc, pb + 28) : Math.min(yAcc, pb - 28);
-  }
-  else if (Math.abs(yAcc - ySpm) < 40) yAcc = ySpm - side * 40;
-  ySpm = clamp(ySpm, 26, H - 26);
-  yAcc = clamp(yAcc, 16, H - 16);
+  // The numbers go along with the end of the line, accuracy on top of SPM. They are always above both runs, so that they never
+  // have to change sides, and above the PB's label once they are next to it.
+  const beside = Math.min(end + 16, COLUMN), room = v.accuracy != null ? 38 : 0;
+  let ySpm = Math.min(y(v.spm), s.best ? y(ghostAt(s, v.time)) : H) - (s.best ? 24 : 0);
+  if (s.best && beside + 125 > COLUMN) ySpm = Math.min(ySpm, y(s.pace ? s.pace[s.pace.length - 1][1] : s.best) - 39);
+  ySpm = clamp(ySpm, 26 + room, H - 26);
   v.ySpm = glide(v.ySpm ?? ySpm, ySpm, 8);
-  v.yAcc = glide(v.yAcc ?? yAcc, yAcc, 8);
-  if (s.best) text('PB ' + Math.round(s.best), COLUMN, y(s.best), 25, GREY);
-  if (v.accuracy != null) text(v.accuracy.toFixed(1) + '%', beside, v.yAcc, 27, CYAN);
-  text(String(Math.round(v.spm)), beside, v.ySpm, 52, color);
+  pbLabel();
+  if (v.accuracy != null) text(v.accuracy.toFixed(1) + '%', beside + 9, v.ySpm - 38, 27, CYAN);
+  text(String(Math.round(v.spm)), beside, v.ySpm, 52 * (1 + 0.16 * v.pop), effects ? glint(color, v.clock) : color);
 }
 
 let before = performance.now();
@@ -161,10 +199,12 @@ function frame(now) {
   if (state) {
     const s = state, [low, high] = rangeOf(s), running = s.points.length > 0, second = running ? s.points[s.points.length - 1][0] : FIRST;
     const lowAccuracy = Math.min(70, ...s.points.filter(p => p[2] != null).map(p => p[2] - 3));
-    const span = () => running ? Math.max(30, shown.time * 1.05) : s.pace ? s.pace[s.pace.length - 1][0] : 30; // the whole PB run while waiting
+    const span = () => Math.max(s.pace ? s.pace[s.pace.length - 1][0] : 60, shown.time);
     if (!shown || shown.run !== s.run || shown.running !== running) {
       const view = shown || { low, high, lowAccuracy };
-      shown = { run: s.run, running, low: view.low, high: view.high, lowAccuracy, time: second, pace: 1, spm: s.spm, nearSpm: s.spm, accuracy: s.accuracy, nearAccuracy: s.accuracy, trail: s.points.slice(0, -1) };
+      shown = { run: s.run, running, low: view.low, high: view.high, lowAccuracy, time: second, pace: 1, spm: s.spm, nearSpm: s.spm, accuracy: s.accuracy, nearAccuracy: s.accuracy, trail: [], ahead: 0, record: 0, pop: 0, state: [0, 0] };
+      for (const [time, spm, accuracy] of s.points.slice(0, -1)) shown.trail.push([time, spm, accuracy, ...(shown.state = standing(s, time, spm, shown.state))]);
+      [shown.ahead, shown.record] = shown.state;
       shown.span = view.span || span();
     }
     const v = shown;
@@ -182,10 +222,19 @@ function frame(now) {
     if (s.accuracy != null) {
       v.nearAccuracy = glide(v.nearAccuracy ?? s.accuracy, s.accuracy, 9);
       v.accuracy = glide(v.accuracy ?? s.accuracy, v.nearAccuracy, 9);
+    } else if (!s.points.some(p => p[2] != null)) v.accuracy = v.nearAccuracy = null; // turned off
+    if (running) {
+      const before = v.state;
+      v.state = standing(s, v.time, v.spm, before);
+      if (v.state[1] > before[1] && s.effects !== false) v.pop = 1; // a short nod, once
     }
+    v.pop = glide(v.pop, 0, 5);
+    v.ahead = glide(v.ahead, v.state[0], 5);
+    v.record = glide(v.record, v.state[1], 5);
+    v.clock = (v.clock || 0) + dt;
     // The line is the way its end has gone.
     const newest = v.trail[v.trail.length - 1];
-    if (running && (!newest || v.time - newest[0] >= Math.max(0.2, v.time / 300))) v.trail.push([v.time, v.spm, v.accuracy]);
+    if (running && (!newest || v.time - newest[0] >= Math.max(0.2, v.time / 300))) v.trail.push([v.time, v.spm, v.accuracy, v.ahead, v.record]);
     draw(s, v, glide);
   }
   requestAnimationFrame(frame);
@@ -205,9 +254,10 @@ async function listen() {
 /** A made-up run, for placing the overlay without playing: ?demo, or ?demo=40 to stop at that second. */
 function demo(stop) {
   const best = 1240, start = performance.now();
-  const spm = t => Math.round(best * (0.9 + 0.15 * t / 60 + 0.022 * Math.sin(t / 4.2) + 0.16 * Math.exp(-t / 5) * Math.sin(t * 1.5)));
+  const ease = k => (k = clamp(k, 0, 1), k * k * (3 - 2 * k));
+  const spm = t => Math.round(best * (0.9 + 0.155 * ease((t - 6) / 38) + 0.006 * Math.sin(t * 0.9) + 0.09 * Math.exp(-t / 4) * Math.sin(t * 1.5)));
   const pace = [];
-  for (let t = FIRST; t <= 60; t++) pace.push([t, best * (1 - 0.13 * Math.exp(-t / 9) + 0.035 * Math.sin(t / 5) * (1 - t / 60))]);
+  for (let t = FIRST; t <= 60; t++) pace.push([t, best * (1 - 0.085 * (1 - t / 60) + 0.012 * Math.sin(t / 2.3) * (1 - t / 60) + 0.07 * Math.exp(-t / 5) * Math.cos(t))]);
   const accuracy = t => 91 + 3 * Math.sin(t / 9 + 1) + 6 * Math.exp(-t / 6) * Math.cos(t * 1.3) - 1.5 * Math.sin(t / 3.1);
   (function step() {
     const passed = (performance.now() - start) / 1000, run = stop ? 0 : Math.floor(passed / 62), end = stop || Math.min(60, FIRST + passed % 62);

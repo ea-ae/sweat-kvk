@@ -42,6 +42,9 @@ public class Settings
     public bool OverlayOn { get; set; }
     /// <summary>The overlay also shows how the SPM went in the best run.</summary>
     public bool OverlayPace { get; set; } = true;
+    public bool OverlayAccuracy { get; set; } = true;
+    /// <summary>What the overlay does while the run is on pace for a new best.</summary>
+    public bool OverlayEffects { get; set; } = true;
 
     [JsonIgnore] public Profile Default => Profiles[0];
 

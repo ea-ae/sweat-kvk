@@ -14,7 +14,7 @@ public class OverlayTests
     /// <summary>Plays a run from its start, with eight readings a second.</summary>
     void Play(Overlay overlay, int seconds, Func<double, int?> spm, double? best = 1000, double? accuracy = 90)
     {
-        overlay.Follow("a", best, null, true);
+        overlay.Follow("a", best, null, new());
         for (int i = 0; i < seconds * 8; i++, _now += 0.125)
         {
             var reading = new Reading(_session + i / 8, spm(i / 8.0), i / 8, i / 4, accuracy);
@@ -45,7 +45,7 @@ public class OverlayTests
 
         using var other = new Overlay();
         var monitor = new RunMonitor();
-        other.Follow("a", 1000, null, true);
+        other.Follow("a", 1000, null, new());
         for (double t = 0; t < 10; t += 0.125)
         {
             var reading = new Reading(100 + (int)t, 900 + (int)t, (int)t, (int)(t * 2), 95.5);
@@ -88,11 +88,11 @@ public class OverlayTests
         for (int i = 0; i < 80; i++, _now += 0.125)
         {
             _monitor.Feed(last, _now, Array.Empty<Trigger>());
-            overlay.Follow("a", 1100, null, true); // the game saved the run, which is the best now
+            overlay.Follow("a", 1100, null, new()); // the game saved the run, which is the best now
             overlay.Feed(_monitor, last, _now);
         }
         Assert.Equal(before, overlay.State);
-        overlay.Follow("b", null, null, true);
+        overlay.Follow("b", null, null, new());
         Assert.Equal("null", overlay.State);
     }
 
@@ -102,14 +102,26 @@ public class OverlayTests
         using var overlay = new Overlay();
         Assert.Equal("null", overlay.State);
         var pace = new[] { (0.98, 5000.0), (2.98, 900.0), (3.98, 950.0) };
-        overlay.Follow("a", 1000, pace, true);
+        overlay.Follow("a", 1000, pace, new());
         var state = Read(overlay);
         Assert.Equal((1000, JsonValueKind.Null, 0), (state.GetProperty("best").GetInt32(), state.GetProperty("spm").ValueKind, Seconds(state).Length));
         Assert.Equal(new[] { 900.0, 950.0 }, state.GetProperty("pace").EnumerateArray().Select(p => p[1].GetDouble()));
-        overlay.Follow("a", 1000, pace, false);
+        overlay.Follow("a", 1000, pace, new(Pace: false));
         Assert.Equal(JsonValueKind.Null, Read(overlay).GetProperty("pace").ValueKind);
-        overlay.Follow(null, null, null, false); // the game was closed
+        overlay.Follow(null, null, null, new()); // the game was closed
         Assert.Equal("null", overlay.State);
+    }
+
+    [Fact]
+    public void LeavesOutWhatIsOff()
+    {
+        using var overlay = new Overlay();
+        Play(overlay, 10, _ => 900);
+        Assert.Equal((90.0, true), (Read(overlay).GetProperty("accuracy").GetDouble(), Read(overlay).GetProperty("effects").GetBoolean()));
+        overlay.Follow("a", 1000, null, new(Accuracy: false, Effects: false)); // in the middle of a run
+        var state = Read(overlay);
+        Assert.Equal((JsonValueKind.Null, false), (state.GetProperty("accuracy").ValueKind, state.GetProperty("effects").GetBoolean()));
+        Assert.All(state.GetProperty("points").EnumerateArray(), p => Assert.Equal(JsonValueKind.Null, p[2].ValueKind));
     }
 
     // As the game writes them: a header, and per second a number of shots and the score gained.

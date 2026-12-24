@@ -579,7 +579,7 @@ public class MainForm : Form
                             panel = null;
                             (_found, _missing) = (null, false);
                             _music?.Quit();
-                            _overlay?.Follow(null, null, null, false);
+                            _overlay?.Follow(null, null, null, new());
                         }
                         seenKovaaks = kovaaks.Count > 0;
                         // Not waited for, so that alerts carry on meanwhile.
@@ -591,7 +591,7 @@ public class MainForm : Form
                     }
 
                     ClaimKeys(GameScreen.ActiveArea(kovaaks) != null);
-                    if (kovaaks.Count > 0) _overlay?.Follow(_playing, _best, _pace, _settings.OverlayPace);
+                    if (kovaaks.Count > 0) _overlay?.Follow(_playing, _best, _pace, new(_settings.OverlayPace, _settings.OverlayAccuracy, _settings.OverlayEffects));
                     if (!_settings.Enabled && _music == null && _overlay == null)
                     {
                         // Off means off: nothing is captured, and runs are tracked afresh once back on.

@@ -23,8 +23,11 @@ public sealed class Overlay : IDisposable
     // Of before the run, so that a new best is still seen to be above the old one.
     double? _best;
     IReadOnlyList<(double Second, double Spm)>? _pace;
-    bool _showPace;
+    Parts _parts = new();
     volatile string _state = "null";
+
+    /// <summary>What can be turned off.</summary>
+    public record Parts(bool Pace = true, bool Accuracy = true, bool Effects = true);
 
     /// <summary>What the page shows, as JSON.</summary>
     public string State => _state;
@@ -44,7 +47,7 @@ public sealed class Overlay : IDisposable
     /// <summary>What is being played. Only the best is shown until a run starts.</summary>
     /// <param name="scenario">Null if there is nothing to show, as the game is closed.</param>
     /// <param name="pace">How the SPM went in the best run.</param>
-    public void Follow(string? scenario, double? best, IReadOnlyList<(double Second, double Spm)>? pace, bool showPace)
+    public void Follow(string? scenario, double? best, IReadOnlyList<(double Second, double Spm)>? pace, Parts parts)
     {
         if (scenario != _scenario)
         {
@@ -53,8 +56,8 @@ public sealed class Overlay : IDisposable
             _latest.Clear();
             (_best, _pace) = (null, null);
         }
-        else if (showPace == _showPace && (_best != null && _points.Count > 0 || best == _best && pace == _pace)) return;
-        _showPace = showPace;
+        else if (parts == _parts && (_best != null && _points.Count > 0 || best == _best && pace == _pace)) return;
+        _parts = parts;
         if (_best == null || _points.Count == 0) (_best, _pace) = (best, pace);
         Show();
     }
@@ -85,9 +88,9 @@ public sealed class Overlay : IDisposable
         (int Spm, double? Accuracy)? last = _points.Count > 0 ? _points.Values[^1] : null;
         _state = _best == null && last == null ? "null" : JsonSerializer.Serialize(new
         {
-            run = _run, spm = last?.Spm, accuracy = last?.Accuracy, best = _best,
-            points = _points.Select(p => new double?[] { p.Key, p.Value.Spm, p.Value.Accuracy }),
-            pace = !_showPace ? null : _pace?.Where(p => p.Second >= KnownAfter - 0.1).Select(p => new[] { Math.Round(p.Second, 2), Math.Round(p.Spm, 1) }),
+            run = _run, spm = last?.Spm, accuracy = _parts.Accuracy ? last?.Accuracy : null, best = _best, effects = _parts.Effects,
+            points = _points.Select(p => new double?[] { p.Key, p.Value.Spm, _parts.Accuracy ? p.Value.Accuracy : null }),
+            pace = !_parts.Pace ? null : _pace?.Where(p => p.Second >= KnownAfter - 0.1).Select(p => new[] { Math.Round(p.Second, 2), Math.Round(p.Spm, 1) }),
         });
     }
     async Task ServeAsync()
