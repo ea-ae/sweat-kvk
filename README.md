@@ -1,7 +1,5 @@
 # SweatKVK
 
-> Disclaimer: this is a vibecoded slop project.
-
 A companion app for KovaaK's.
 
 - Plays a sound when your run is going badly, or well
@@ -31,6 +29,10 @@ Turn it on in Settings > Music and import a song. None are included, but you can
 ## Building
 
 `dotnet publish src/SweatKVK -p:PublishProfile=standalone` with .NET SDK 11.0.101.
+
+## Contributing
+
+This project is vibecoded, so expect some slop in the code. Bug reports and pull requests are welcome.
 
 ## License
 
