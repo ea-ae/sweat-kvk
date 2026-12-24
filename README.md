@@ -1,14 +1,12 @@
 # SweatKVK
 
-A companion app for KovaaK's.
+A companion app for KovaaK's that reacts to your run while you play.
 
-- Plays a sound when your run is going badly, or well
-- Tracks SPM, accuracy, misses, kills per second and time to kill
-- Compares your SPM with your best in each scenario
-- Uses your own sounds, or a voice that says what you type
-- Keeps separate profiles for different scenarios
-- Plays music that follows how your run is going (optional, bring your own song)
-- Shows a live graph of your SPM, accuracy and PB, in OBS or over the game (optional)
+- **Alerts:** hear a sound when your SPM falls below your best, when you miss, and more. You know how the run is going without
+  looking away from your target.
+- **Dynamic music:** play a song that gets more intense the better your run goes. You need to add a song yourself.
+- **Overlays:** see your SPM live against your best, on your screen or on your stream in OBS.
+- **Profiles:** use different alerts for different scenarios.
 
 It reads your screen and KovaaK's saved files, and doesn't touch the game.
 
