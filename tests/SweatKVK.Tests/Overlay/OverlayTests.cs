@@ -286,6 +286,34 @@ public class OverlayTests
     }
 
     [Fact]
+    public void ARunRestartedWhileAwayIsNotTakenForTheOneBeforeWithoutKills()
+    {
+        using var overlay = new Overlay();
+        overlay.Follow("a", 1000, null);
+        Track(overlay, 0, 0, 2, (_, _) => new Reading(0, null, null, null)); // nothing but tracking since the app was opened
+        Track(overlay, 0, 0, 5);
+        EndsAt(4, overlay);
+        Gone(20);
+        Track(overlay, 9, 6, 20);
+        Assert.All(Seconds(Read(overlay)), second => Assert.InRange(second, 3, 5));
+    }
+
+    [Theory]
+    [InlineData(0, true), InlineData(16, false)]
+    public void LookingAwayBeforeTheFirstShotOfATrackingRun(int went, bool same)
+    {
+        using var overlay = new Overlay();
+        overlay.Follow("a", 1000, null);
+        Track(overlay, 0, 0, 2, (_, _) => new Reading(0, null, null, null));
+        Track(overlay, 0, 0, 5, (r, _) => new Reading(r.SessionSeconds, null, null, null));
+        Assert.True(_monitor.Waiting);
+        Gone(20);
+        Track(overlay, went, 5, 15); // another run by now if the timer went on
+        if (same) EndsAt(14, overlay);
+        else Assert.False(_monitor.Placed);
+    }
+
+    [Fact]
     public void UnreadableShotsDoNotHideARun()
     {
         using var overlay = new Overlay();

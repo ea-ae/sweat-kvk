@@ -72,7 +72,10 @@ public class RunMonitor
     /// Whether <see cref="RunSeconds"/> can be trusted. It can't if the run was going on already when it was first seen, or may be
     /// another one by now, until enough is read to work out when it started.
     /// </summary>
-    public bool Placed => _placed && _runStart != null && !(_unseen && _speeds);
+    public bool Placed => _placed && _runStart != null && !_unseen;
+
+    /// <summary>The start of a run can be worked out from its kills and the time to kill, if the panel shows both.</summary>
+    bool Measurable(Reading reading) => _speeds && (_kills > 0 || reading.Kills > 0);
 
     /// <summary>The run is going on without a shot so far.</summary>
     public bool Waiting { get; private set; }
@@ -110,6 +113,7 @@ public class RunMonitor
             if (now - _advancedAt < FrozenAfter) _cleared ??= (now, reading.SessionSeconds);
             if (_dashes == 2) Interrupted = Cleared = true;
             if (blank && _dashes >= 2 && (!Waiting || _still) && _cleared is { } cleared && reading.SessionSeconds > cleared.Timer) Wait(cleared.At, cleared.Timer);
+            if (Waiting) StillTheSame(reading);
             if (Waiting && now - _advancedAt < FrozenAfter) (Going, Spm, _spm, _spmAt) = (true, 0, 0, now);
             return;
         }
@@ -239,12 +243,21 @@ public class RunMonitor
             return; // kills contradict it: misread, keep the old count
         }
         _restartTimer = null;
-        // Without kills the start can't be measured. But a run that began meanwhile can't have as many shots in less than half the time.
-        if (_unseen && !(_kills > 0 || reading.Kills > 0) && _runStart is { } began && shots >= _shots && 2 * (reading.SessionSeconds - _shotsAt) < _shotsAt - began) _unseen = false;
-        if (!_unseen) _shotsAt = reading.SessionSeconds;
+        StillTheSame(reading);
         _followed = true;
         _shots = shots;
         _kills = reading.Kills ?? _kills;
+    }
+
+    /// <summary>
+    /// Without kills the start can't be measured after looking away. But if the timer hardly went on, there was no time for another
+    /// run, and one that began meanwhile can't have as many shots in a quarter of the time.
+    /// </summary>
+    void StillTheSame(Reading reading)
+    {
+        int went = reading.SessionSeconds - _shotsAt;
+        if (_unseen && !Measurable(reading) && _runStart is { } began && !(reading.Shots < _shots && !Waiting) && (went is 0 or 1 || went > 0 && reading.Shots != null && 4 * went < _shotsAt - began)) _unseen = false;
+        if (!_unseen) _shotsAt = reading.SessionSeconds;
     }
 
     /// <summary>A run has begun, as the timer goes on while the panel has nothing else to show until the first shot.</summary>
@@ -258,6 +271,7 @@ public class RunMonitor
         (Waiting, _waited, _assumed, _still, Cleared) = (true, true, true, false, false); // restarting again looks the same, so it is a guess until measured
         (_ttk, _restartTimer, _joined, _stood, _unseen) = (null, null, false, false, false);
         (Misses, _lastMisses) = (0, null);
+        _shotsAt = timer;
         _starts.Clear();
     }
 
@@ -281,8 +295,8 @@ public class RunMonitor
                 (_assumed, _placed, _unseen) = (false, true, false);
             }
         }
+        StillTheSame(reading);
         _shots = shots;
-        _shotsAt = reading.SessionSeconds;
         _kills = reading.Kills ?? _kills;
     }
 
@@ -345,7 +359,7 @@ public class RunMonitor
         _restartTimer = null;
         _starts.Clear();
         // Without kills it can't be measured, but after looking away it is still known if the timer hardly went on since the run before.
-        (_placed, _waited, Waiting, Cleared) = (_followed || !(_kills > 0 || reading.Kills > 0) && sessionSeconds - _shotsAt is >= 0 and <= 2, false, false, false);
+        (_placed, _waited, Waiting, Cleared) = (_followed || !Measurable(reading) && sessionSeconds - _shotsAt is >= 0 and <= 2, false, false, false);
         _shotsAt = reading.SessionSeconds;
         (_ttk, _assumed, _joined, _stood, _unseen) = (null, _unseen, false, false, false);
         _shots = reading.Shots;
