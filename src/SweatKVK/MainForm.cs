@@ -36,6 +36,7 @@ public class MainForm : Form
     string? _playing;       // the scenario the game has loaded, as far as we know
     bool _guessed;          // it is only the last finished run's scenario
     double? _best;
+    int _runs;              // finished ones of this scenario, which the best is from
     Music.LiveMusic? _music; // only while it is on
     Task<string?> _musicChange = Task.FromResult<string?>(null);
     bool _finding;          // the best is still being looked up
@@ -333,7 +334,7 @@ public class MainForm : Form
             await before; // one after the other
             string? problem = null;
             var wanted = _settings.MusicOn ? _settings.Song : null;
-            if (_settings.MusicOn && wanted == null) problem = "Add a song first";
+            if (_settings.MusicOn && wanted == null) problem = "Import a song first";
             StopMusic();
             if (wanted != null)
             {
@@ -470,22 +471,18 @@ public class MainForm : Form
             if (_playing != before && _music != null) _music.Playing = null;
             if (!_finding)
             {
-                if (_music != null) _music.Playing = new(_playing, null, null, Array.Empty<Music.PastRun>());
+                if (_music != null) _music.Playing = new(_playing, null, null);
                 return;
             }
 
             // Can take seconds the first time with thousands of runs.
             var playing = _playing!;
-            _best = await Task.Run(() => StatsHistory.BestSpm(folder!, playing));
+            var spms = await Task.Run(() => StatsHistory.Spms(folder!, playing));
+            (_best, _runs) = (spms.Count > 0 ? spms.Max() : null, spms.Count);
             _finding = false;
             ShowScenario();
             if (_music == null) return;
-            var best = _best;
-            var scenario = await Task.Run(() =>
-            {
-                var length = StatsHistory.RunLength(folder!, playing);
-                return new Music.LiveMusic.Scenario(playing, best, length, StatsHistory.Runs(folder!, playing, length ?? 60));
-            });
+            var scenario = await Task.Run(() => new Music.LiveMusic.Scenario(playing, Music.Scale.From(spms), StatsHistory.RunLength(folder!, playing)));
             if (_music != null) _music.Playing = scenario;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { _reload = true; }
@@ -500,7 +497,7 @@ public class MainForm : Form
             : _finding && _best == null ? "Loading best SPM..."
             : _guessed && _best == null ? "Detected from last run. % of best available after next run"
             : _best == null ? "No runs yet. % of best available after first run"
-            : $"Best: {_best:N0} SPM"
+            : $"Best: {_best:N0} SPM  \u00B7  {_runs:N0} {(_runs == 1 ? "run" : "runs")}"
                 + string.Concat(inUse.Triggers.Where(t => t.Metric == Metric.SpmPercentOfBest).Select(t => t.Value).Distinct().Where(p => p != 100).Take(3)
                     .Select(p => $"  \u00B7  {p:0.###}% is {_best * p / 100:N0}"))
                 + (_guessed ? "  \u00B7  detected from last run" : "");
@@ -517,7 +514,7 @@ public class MainForm : Form
         var users = _settings.ScenariosUsing(_shown);
         _rename.Visible = _delete.Visible = !isDefault;
         bool never = _shown.Triggers.Any(t => t.Enabled && t.NeverPlays);
-        _about.Text = never ? "Invalid rule: End must be after Start"
+        _about.Text = never ? "Invalid rule: End must be after Start (SPM and KPS start at 3 s)"
             : isDefault ? "Default for all scenarios"
             : users.Count == 0 ? "Not assigned" : $"Used by {Scenarios(users.Count)}";
         _about.ForeColor = never ? Theme.Red : Theme.Muted;
@@ -544,7 +541,7 @@ public class MainForm : Form
             while (true)
             {
                 int wait = 100; // reading takes about 20 ms on top
-                bool playing = false;
+                bool playing = false, away = false;
                 try
                 {
                     if (clock.Elapsed.TotalSeconds >= nextScan)
@@ -584,6 +581,7 @@ public class MainForm : Form
                     }
                     else if (GameScreen.ActiveArea(kovaaks) is not { } game)
                     {
+                        away = true;
                         ShowWithoutSpm(clock.Elapsed.TotalSeconds);
                         wait = 1000;
                     }
@@ -622,11 +620,13 @@ public class MainForm : Form
                             {
                                 misses = 0;
                                 var fired = monitor.Feed(reading, now, _settings.Enabled ? _settings.ProfileFor(_playing).Triggers : Enumerable.Empty<Trigger>(), _best);
+                                if (monitor.Unsure) wait = 1;
                                 _music?.Feed(monitor, reading, now);
                                 if (monitor.Interrupted) AlertSound.StopAlerts();
                                 foreach (var trigger in fired)
                                 {
-                                    if (!trigger.Loop) _ = AlertSound.QueueAsync(_volume.Value, trigger);
+                                    if (trigger.PerMiss) _ = AlertSound.RestartAsync(_volume.Value, trigger);
+                                    else if (!trigger.Loop) _ = AlertSound.QueueAsync(_volume.Value, trigger);
                                     _table.Flash(trigger);
                                 }
                                 AlertSound.Loop(_volume.Value, monitor.Looping);
@@ -648,7 +648,7 @@ public class MainForm : Form
                     ShowStatus(Theme.Red, "Screen capture unavailable, retrying"); // e.g. lock screen or UAC prompt
                     wait = 1000;
                 }
-                if (misses > 0 || !playing) _music?.Feed(monitor, null, clock.Elapsed.TotalSeconds); // a pause hides the panel
+                if (misses > 0 || !playing) _music?.Feed(monitor, null, clock.Elapsed.TotalSeconds, away); // a pause hides the panel
                 if (!playing)
                 {
                     // Left the game or its run, or alerts are off: even a long sound ends here.

@@ -20,12 +20,18 @@ public class Trigger
 
     // Settings from before these existed don't have them, so the defaults leave a trigger as it was.
 
-    /// <summary>Seconds the condition must hold first. At least one, so that a single misread number does nothing.</summary>
-    public int HoldFor { get; set; } = 1;
+    /// <summary>Seconds the condition must hold first. With 0 it goes off as soon as it is certain, see <see cref="CertainAfter"/>.</summary>
+    [JsonPropertyName("Hold")] public int HoldFor { get; set; }
+    /// <summary>From older settings, where 1 was the least and everybody had it.</summary>
+    [JsonPropertyName("HoldFor")] public int OldHoldFor { set => HoldFor = value > 1 ? value : 0; }
     /// <summary>Seconds after which it goes off again if the condition still holds, or null for once per run.</summary>
     public int? RepeatEvery { get; set; }
     /// <summary>Plays without a break for as long as the condition holds. Goes before RepeatEvery.</summary>
     public bool Loop { get; set; }
+    /// <summary>Goes off at every new miss. Only means something for misses above a number, see <see cref="PerMiss"/>.</summary>
+    public bool EveryMiss { get; set; }
+    [JsonIgnore] public bool CanCountMisses => Metric == Metric.Misses && Above;
+    [JsonIgnore] public bool PerMiss => EveryMiss && CanCountMisses && !Loop;
     /// <summary>Semitones up or down.</summary>
     public int Pitch { get; set; }
     /// <summary>How often the sound plays each time it goes off.</summary>
@@ -55,8 +61,20 @@ public class Trigger
         return Above ? value > limit : value < limit;
     }
 
+    /// <summary>
+    /// Run time, in seconds, from which its value means anything. Right after the start the game divides the first kills
+    /// by almost no time, which gives absurd speeds.
+    /// </summary>
+    [JsonIgnore] public int KnownAfter => Metric is Metric.Spm or Metric.SpmPercentOfBest or Metric.KillsPerSecond ? 3 : 0;
+
+    /// <summary>
+    /// Seconds after which a value is no misread, if a second reading agrees. The panel shows shots twice, so those are
+    /// checked already. A speed could lose a digit in several readings in a row.
+    /// </summary>
+    [JsonIgnore] public double CertainAfter => Metric is Metric.Misses or Metric.Accuracy ? 0 : 0.3;
+
     /// <summary>Its time is over before it starts.</summary>
-    [JsonIgnore] public bool NeverPlays => Before <= After;
+    [JsonIgnore] public bool NeverPlays => Before <= Math.Max(After, KnownAfter);
 
     public bool Covers(int runSeconds) => runSeconds >= After && !(runSeconds >= Before);
 }

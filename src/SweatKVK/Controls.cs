@@ -403,3 +403,43 @@ sealed class ProfileDialog : Form
         Shown += (_, _) => { _name.Focus(); _name.SelectAll(); };
     }
 }
+
+/// <summary>Asks for a song file's password.</summary>
+sealed class PasswordDialog : Form
+{
+    readonly TextBox _password = new() { Width = 300, BorderStyle = BorderStyle.FixedSingle, BackColor = Theme.Field, ForeColor = Theme.Text, MaxLength = 200, AccessibleName = "Password" };
+
+    /// <summary>Null for none.</summary>
+    public string? Password => _password.Text == "" ? null : _password.Text;
+
+    /// <param name="needed">The file has one already. Otherwise a new one is chosen, which stays readable against typos.</param>
+    public PasswordDialog(string title, string action, bool needed)
+    {
+        Text = title;
+        Theme.Apply(this);
+        AutoScaleMode = AutoScaleMode.Dpi;
+        AutoScaleDimensions = new SizeF(96, 96);
+        StartPosition = FormStartPosition.CenterParent;
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        AutoSize = true;
+        AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        MinimizeBox = MaximizeBox = ShowInTaskbar = false;
+        Padding = new Padding(18, 14, 18, 14);
+
+        var ok = Theme.Button(action, () => DialogResult = DialogResult.OK);
+        var cancel = Theme.Button("Cancel", () => DialogResult = DialogResult.Cancel);
+        _password.UseSystemPasswordChar = needed;
+        ok.Enabled = !needed;
+        if (needed) _password.TextChanged += (_, _) => ok.Enabled = Password != null;
+
+        var rows = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, Dock = DockStyle.Fill };
+        rows.Controls.Add(Theme.Label(needed ? "Password" : "Password (optional)", Theme.Muted));
+        rows.Controls.Add(_password);
+        var buttons = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 10, 0, 0) };
+        buttons.Controls.AddRange(new Control[] { ok, cancel });
+        rows.Controls.Add(buttons);
+        Controls.Add(rows);
+        (AcceptButton, CancelButton) = (ok, cancel);
+        Shown += (_, _) => _password.Focus();
+    }
+}

@@ -9,7 +9,8 @@ Plays a sound when your KovaaK's run is going badly (or well), so you don't have
 ## Setup
 
 1. Download `SweatKVK.exe` from [Releases](https://github.com/ea-ae/sweat-kvk/releases/latest) and open it.
-2. In KovaaK's, turn on session stats and use borderless / windowed fullscreen.
+2. In KovaaK's, turn on session stats and use borderless / windowed fullscreen. The panel has to show both SPM and the
+   Session timer. It can be anywhere on the screen and any readable size, and other timers don't matter.
 3. Play. The status turns green once it finds your SPM.
 
 The exe isn't signed, so Windows may ask before opening it: click **More info > Run anyway**. You can also
@@ -36,8 +37,8 @@ It just reads the session stats on your screen and KovaaK's own saved files. It 
 
 ## Dynamic music
 
-Settings > Music can play a song that follows how your run is going. A song is a zip with the audio and the places to cut it
-at. None are included.
+Off by default. Settings > Music can play a song that follows how your run is going. A song is a zip with the audio and the
+places to cut it at. None are included, but you can import and export them there, with a password if you like.
 
 ## Building
 

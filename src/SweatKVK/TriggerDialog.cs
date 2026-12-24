@@ -15,18 +15,20 @@ sealed class TriggerDialog : SectionDialog
     {
         (_trigger, _changed) = (trigger, changed);
 
-        var hold = Slide("Hold time", 1, 15, 1, () => trigger.HoldFor, v => trigger.HoldFor = v, v => $"{v} s", "Minimum time the condition must hold");
+        var hold = Slide("Hold time", 0, 15, 1, () => trigger.HoldFor, v => trigger.HoldFor = v, v => $"{v} s", "Minimum time the condition must hold");
         var every = Slide("Interval", 1, 60, 1, () => trigger.RepeatEvery ?? UsualRepeat, v => trigger.RepeatEvery = v, v => $"{v} s", "Time between repeats");
         var plays = new SelectBox { Size = new Size(240, 30), Margin = new Padding(0, 3, 8, 3), Anchor = AnchorStyles.Left, AccessibleName = "Repeat" };
         plays.Picked += () =>
         {
             Commit();
-            (trigger.RepeatEvery, trigger.Loop) = (plays.Index == 1 ? trigger.RepeatEvery ?? UsualRepeat : null, plays.Index == 2);
+            (trigger.RepeatEvery, trigger.Loop, trigger.EveryMiss) = (plays.Index == 1 ? trigger.RepeatEvery ?? UsualRepeat : null, plays.Index == 2, plays.Index == 3);
             Changed();
         };
         _refreshes.Add(() =>
         {
-            plays.SetItems(new[] { "Off", "Interval", "Loop" }, trigger.Loop ? 2 : trigger.RepeatEvery != null ? 1 : 0);
+            var choices = new[] { "Off", "Interval", "Loop", "Every miss" };
+            plays.SetItems(trigger.CanCountMisses ? choices : choices[..3], trigger.PerMiss ? 3 : trigger.Loop ? 2 : trigger.RepeatEvery != null ? 1 : 0);
+            hold.Visible = !trigger.PerMiss;
             every.Visible = plays.Index == 1;
         });
         Section("Condition", "",

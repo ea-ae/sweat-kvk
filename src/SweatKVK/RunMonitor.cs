@@ -9,11 +9,13 @@ public class RunMonitor
 {
     const double TimerSlack = 2;       // seconds the panel timer may disagree with the real clock
     const double FrozenAfter = 1.6;    // timer unchanged this long means paused or finished
+    const double Rest = 0.25;          // seconds after a miss was heard before another one is checked in a hurry
     const int FreshRunShots = 3;       // so few shots means we are seeing the start of a run
 
     Reading? _last, _pendingTimer;
     double _lastAt, _pendingTimerAt, _advancedAt, _restartAt;
-    int? _shots, _kills, _runStart, _restartTimer;
+    int? _shots, _kills, _runStart, _restartTimer, _lastMisses;
+    int _misses; // of this run, seen in two readings
     readonly Dictionary<Trigger, double> _holdsSince = new();
     readonly Dictionary<Trigger, double> _firedAt = new();
     readonly HashSet<Trigger> _looping = new(), _doubted = new();
@@ -23,6 +25,9 @@ public class RunMonitor
 
     /// <summary>The last reading showed that the run ended, paused or started over, so its sounds should stop.</summary>
     public bool Interrupted { get; private set; }
+
+    /// <summary>A trigger goes off if the next reading agrees, so that one should come right away.</summary>
+    public bool Unsure { get; private set; }
 
     /// <summary>How many triggers went off in this run.</summary>
     public int Fired => _firedAt.Count;
@@ -44,7 +49,7 @@ public class RunMonitor
     public List<Trigger> Feed(Reading reading, double now, IEnumerable<Trigger> triggers, double? bestSpm = null)
     {
         var fired = new List<Trigger>();
-        Interrupted = false;
+        Interrupted = Unsure = false;
         if (!AcceptTimer(reading, now)) return fired;
         DetectRestart(reading, now);
 
@@ -55,10 +60,23 @@ public class RunMonitor
             _holdsSince.Clear();
             return fired;
         }
+        bool missed = CountMisses(reading);
         var active = triggers.Where(t => t.Enabled).ToList();
         _looping.RemoveWhere(t => !t.Loop || !active.Contains(t) || RunSeconds is { } at && !t.Covers(at)); // also after switching profiles
         foreach (var trigger in active)
         {
+            if (trigger.PerMiss)
+            {
+                if (RunSeconds is not { } second || !trigger.Covers(second)) continue;
+                if (missed && _misses > trigger.Value)
+                {
+                    _firedAt[trigger] = now;
+                    fired.Add(trigger);
+                }
+                if (reading.Misses > _misses && reading.Misses > trigger.Value && !(now - _firedAt.GetValueOrDefault(trigger, double.MinValue) < Rest)) Unsure = true;
+                continue;
+            }
+            if (RunSeconds < trigger.KnownAfter) continue; // nothing is held yet, as a new run clears it
             var holds = trigger.Holds(reading, bestSpm);
             if (holds == true) _doubted.Remove(trigger);
             if (holds == false)
@@ -68,8 +86,11 @@ public class RunMonitor
                 _looping.Remove(trigger);
             }
             if (holds != true) continue; // unread is no evidence either way
-            _holdsSince.TryAdd(trigger, now);
-            if (now - _holdsSince[trigger] < Math.Max(1, trigger.HoldFor) || RunSeconds is not { } run || !trigger.Covers(run)) continue;
+            bool first = _holdsSince.TryAdd(trigger, now);
+            if (RunSeconds is not { } run || !trigger.Covers(run)) continue;
+            double wait = Math.Max(trigger.CertainAfter, trigger.HoldFor);
+            if (first && wait == 0 && !_firedAt.ContainsKey(trigger)) Unsure = true;
+            if (first || now - _holdsSince[trigger] < wait) continue;
             if (trigger.Loop)
             {
                 if (!_looping.Add(trigger)) continue;
@@ -85,6 +106,17 @@ public class RunMonitor
             fired.Add(trigger);
         }
         return fired;
+    }
+
+    /// <returns>Whether there is a new miss, which two readings in a row agree on.</returns>
+    bool CountMisses(Reading reading)
+    {
+        if (reading.Misses is not { } misses) return false;
+        int sure = Math.Min(misses, _lastMisses ?? 0);
+        _lastMisses = misses;
+        if (sure <= _misses) return false;
+        _misses = sure;
+        return true;
     }
 
     /// <summary>Call when the game is no longer being read. Conditions then have to hold anew.</summary>
@@ -155,6 +187,7 @@ public class RunMonitor
         _restartTimer = null;
         _shots = reading.Shots;
         _kills = reading.Kills;
+        (_misses, _lastMisses) = (0, null);
         Interrupt();
         _firedAt.Clear();
     }

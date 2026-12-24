@@ -8,6 +8,7 @@ namespace SweatKVK.Music;
 /// </summary>
 public sealed class LiveMusic : IDisposable
 {
+    const double FadeIn = 1.2;                    // seconds. The panel shows a new run late, so the music never starts exactly with it
     const double Heard = 0.12;                    // seconds until what is mixed now is heard
     const double BetweenReadings = 0.15;
     const double Noticed = 0.75;                  // the panel shows a new run so long after the game counts its start
@@ -17,9 +18,13 @@ public sealed class LiveMusic : IDisposable
 
     /// <summary>What is known about the scenario being played.</summary>
     /// <param name="Length">Seconds that a run lasts, or null if that isn't known.</param>
-    public record Scenario(string? Name, double? Best, double? Length, IReadOnlyList<PastRun> Past);
+    public record Scenario(string? Name, Scale? Scale, double? Length)
+    {
+        public double? Best => Scale?.Best;
+    }
 
     readonly object _lock = new();
+    readonly Song _song;
     readonly SongPlayer _player;
     readonly Follower _music;
     readonly RunLayer _run;
@@ -30,14 +35,17 @@ public sealed class LiveMusic : IDisposable
     bool _paused, _resumed, _over = true;
     double _started, _spm, _tick, _phase; // the panel's last tick, and how long after a whole second of the run it came
     int _ticks;             // since the last pause
-    double _startedSound, _said = -1; // for the log: the start on the player's clock, and the last desired intensity in it
-    double _tempo = 1;                // of the song, as last logged
-    double? _songAt;                  // where in the song it is
+    int? _shown;            // the panel's timer at the last look, or null if it wasn't read
+    double _startedSound;             // for the log: the start on the player's clock
+    int? _said;                       // the wanted bucket, as last logged
+    string _track = "";               // the same for the song's track
+    double _songAt;                   // where in the song it is
     Scenario? _scenario;
+    Scenario? _used;                  // what the run goes by
 
-    public LiveMusic(Preset preset, SongPlayer player, Action<string>? log = null)
+    public LiveMusic(Song song, SongPlayer player, Action<string>? log = null)
     {
-        (_player, _music, _log) = (player, new Follower(preset), log ?? (_ => { }));
+        (_song, _player, _music, _log) = (song, player, new Follower(song), log ?? (_ => { }));
         _run = new RunLayer(_music, 0.25 + Heard + BetweenReadings);
     }
 
@@ -46,10 +54,10 @@ public sealed class LiveMusic : IDisposable
     /// <exception cref="InvalidDataException">Says what is wrong with a file.</exception>
     public static LiveMusic Open(string name)
     {
-        var (preset, cuts, song, quiet) = SongArchive.Load(name);
+        var (song, tracks) = SongArchive.Load(name);
         var file = Path.Combine(SongArchive.Folder, "log.txt");
         if (new FileInfo(file) is { Exists: true, Length: > 1_000_000 }) File.Delete(file);
-        var music = new LiveMusic(preset, new SongPlayer(song, cuts, quiet),
+        var music = new LiveMusic(song, new SongPlayer(tracks) { FadeIn = FadeIn },
             line => { try { File.AppendAllText(file, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}  {line}\n"); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { } });
         music._speakers = new Speakers(music.Fill, e => music._log("Sound stopped: " + e.Message));
         return music;
@@ -58,16 +66,32 @@ public sealed class LiveMusic : IDisposable
     /// <summary>From 0 to 1.</summary>
     public double Volume { set { lock (_lock) _player.Volume = value; } }
     /// <summary>Null while that is being looked up. Runs wait for it.</summary>
-    public Scenario? Playing { set { lock (_lock) _scenario = value; } }
-    /// <summary>For tests and the log.</summary>
-    public double Desired { get { lock (_lock) return _music.Intensity; } }
+    public Scenario? Playing
+    {
+        set
+        {
+            lock (_lock)
+            {
+                _scenario = value;
+                // The game saves which scenario it has loaded only as the run starts, so the last one's best may be in use.
+                if (value == null || _over || value == _used) return;
+                _used = value;
+                _run.Known(value.Scale, value.Length);
+                _log(FormattableString.Invariant($"It is {value.Name}, best {value.Best:0}, usually {value.Scale?.Gap:0.0} % less, {value.Length:0} s"));
+            }
+        }
+    }
 
     /// <summary>Call after the monitor got its reading, or without one when the panel can't be read.</summary>
     /// <param name="now">The monitor's clock.</param>
-    public void Feed(RunMonitor monitor, Reading? reading, double now)
+    /// <param name="away">Another window is in front, so there is no need to wait and see whether the run stands still.</param>
+    public void Feed(RunMonitor monitor, Reading? reading, double now, bool away = false)
     {
         lock (_lock)
         {
+            // When the panel is back, its timer can be further than when it was last seen, without the run going on.
+            bool ticks = reading?.SessionSeconds > _shown;
+            _shown = reading?.SessionSeconds;
             if (_scenario == null) return;
             if (reading?.Spm > MostSpm * _scenario.Best) return; // happens for a moment around a restart
             double sound = _player.Now - Heard, offset = sound - now;
@@ -76,14 +100,15 @@ public sealed class LiveMusic : IDisposable
             {
                 _runs = monitor.Runs;
                 (_paused, _resumed, _over, _started, _spm) = (false, false, false, monitor.RunStartedAt - Noticed, 0);
-                _run.Started(sound, Intensity.Create(IntensityMode.History, _scenario.Best, _scenario.Past, _scenario.Length ?? 60), _scenario.Best, _scenario.Length, _started + offset);
-                _log(FormattableString.Invariant($"Run started {now - _started:0.00} s ago: {_scenario.Name}, best {_scenario.Best:0}, {_scenario.Length:0} s, {_scenario.Past.Count} earlier runs"));
+                _used = _scenario;
+                _run.Started(sound, _scenario.Scale, _scenario.Length, _started + offset);
+                _log(FormattableString.Invariant($"Run started {now - _started:0.00} s ago: {_scenario.Name}, best {_scenario.Best:0}, usually {_scenario.Scale?.Gap:0.0} % less, {_scenario.Length:0} s"));
             }
             if (_over) return;
             _startedSound = _started + offset;
 
             double ran = Math.Max(monitor.AdvancedAt, monitor.RunStartedAt), still = now - ran; // the timer may have stood still before the run
-            if (still >= (reading != null ? PausedAfter : LostAfter))
+            if (away || still >= (reading != null ? PausedAfter : LostAfter))
             {
                 if (!_paused && !(ran - _started >= _scenario.Length - EndMargin))
                 {
@@ -96,6 +121,7 @@ public sealed class LiveMusic : IDisposable
             }
             if (_paused)
             {
+                if (!ticks) return;
                 (_paused, _ticks) = (false, 0);
                 _run.Resumed(sound);
                 _log("Resumed");
@@ -113,9 +139,10 @@ public sealed class LiveMusic : IDisposable
             }
             _spm = reading?.Spm ?? _spm;
             _run.Feed(sound, reading?.Spm);
-            if (Math.Abs(_music.Intensity - _said) < 8) return;
-            _said = _music.Intensity;
-            _log(FormattableString.Invariant($"{RunTime(_player.Now)}  Desired {_said:0} at {_spm:0} SPM"));
+            int? wanted = _music.Wanted is { } intensity ? _song.BucketOf(intensity) : null;
+            if (wanted == _said) return;
+            _said = wanted;
+            if (wanted != null) _log(FormattableString.Invariant($"{RunTime(_player.Now)}  {Name(wanted.Value)} wanted at {_spm:0} SPM"));
         }
     }
 
@@ -142,6 +169,7 @@ public sealed class LiveMusic : IDisposable
         }
     }
 
+    string Name(int bucket) => _song.Buckets[bucket - 1].Name is var name && name.Trim() != "" ? name : $"Bucket {bucket}";
     string RunTime(double at) => FormattableString.Invariant($"{at - Heard - _startedSound,5:0.0} s");
     static string SongTime(double song) => FormattableString.Invariant($"{(int)(song / 60)}:{song % 60:00.00}");
 
@@ -158,24 +186,18 @@ public sealed class LiveMusic : IDisposable
             foreach (var instruction in _music.Feed(_player.Now))
             {
                 _player.Do(instruction);
-                if (instruction is PlayBar bar)
-                {
-                    if (_songAt is { } from && Math.Abs(from - bar.Beats[0]) > 0.001)
-                        _log(FormattableString.Invariant($"{RunTime(bar.At)}  Transition {SongTime(from)} > {SongTime(bar.Beats[0])}, energy {_music.EnergyAt(from):0} > {_music.EnergyAt(bar.Beats[0]):0}, desired {_music.Intensity:0}"));
-                    _songAt = bar.Beats[^1];
-                    double tempo = (bar.Beats[^1] - bar.Beats[0]) / bar.Lengths.Sum();
-                    if (Math.Abs(tempo - _tempo) > 0.004)
-                    {
-                        _tempo = tempo;
-                        _log(FormattableString.Invariant($"{RunTime(bar.At)}  Tempo {(tempo - 1) * 100:+0.0;-0.0;0} %"));
-                    }
-                }
-                if (instruction is SetLayers layers) _log(FormattableString.Invariant($"{RunTime(layers.At)}  Drums and bass {(layers.Volumes[Follower.Band] > 0 ? "in" : "out")}, desired {_music.Intensity:0}"));
-                if (instruction is PlayClip) _songAt = null;
-                if (instruction is PlayClip clip) _log(FormattableString.Invariant($"{clip.Name}, {RunTime(clip.At + Heard)} into the run, desired {_music.Intensity:0}"));
+                if (instruction is PlayBeat beat) Log(beat);
+                if (instruction is PlayEnding end) _log(FormattableString.Invariant($"{RunTime(end.At + Heard)}  Ending \"{end.Ending.On}\""));
             }
             _player.Mix(sound);
         }
+    }
+
+    void Log(PlayBeat beat)
+    {
+        if (beat.Jump != null) _log(FormattableString.Invariant($"{RunTime(beat.At)}  Transition {SongTime(_songAt)} > {SongTime(beat.From)}, {Name(beat.Bucket)}, wanted {_music.Wanted:0}"));
+        _songAt = beat.To;
+        if (beat.Track != _track) _log(FormattableString.Invariant($"{RunTime(beat.At)}  Track \"{_track = beat.Track}\", {Name(beat.Bucket)}, wanted {_music.Wanted:0}"));
     }
 
     public void Dispose() => _speakers?.Dispose();

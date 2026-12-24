@@ -1,301 +1,227 @@
 namespace SweatKVK.Music;
 
 /// <summary>
-/// Follows one number, the intensity, without any run or clock. On every beat it takes the way through the song that stays
-/// closest to it, weighing how far off the energy is against how good the cuts sound. When it knows the time of the end, it
-/// stretches the last part a little, so that a bar line with a hit comes exactly then.
+/// Follows the wanted intensity through a song, beat by beat, without knowing anything about runs. When it knows the time of the
+/// end, it looks for a way that gets to a bar line on which an ending fits just then.
 /// </summary>
 public sealed class Follower : IMusic
 {
     const double Ahead = 0.25, Tiny = 1e-6;
-    const double Foresight = 30;      // seconds after which things matter about a third as much
-    const int Apart = 6;              // beats between two cuts
-    const double PerCut = 0.15, PerPoint = 0.03, Stuck = 0.12, Again = 1.5, AgainFor = 40; // in seconds of being off by 100
-    const double Limit = 0.03, ForHit = 0.015, ReadyIn = 45; // how much longer or shorter a beat may get, and from how many seconds before the end on
-    const double TooLong = 1, Check = 8;     // what a beat costs from which no ending can be reached in time, and how often that is checked, in seconds
-    const double Late = 0.3, Near = 0.12;    // how long a hit waits to hear how to end, and how early it may be
+    const double Late = 0.3;                 // how long an ending waits to hear how to end
+    const double GoesOnFor = 8;              // seconds after an end in which a new start goes on with the song
+    const double HitRings = 1;               // seconds of the last part of an ending that are always heard
+    const double PeakWait = 8;               // seconds that the end of a new best can wait for the peak
 
-    const string LastHit = "last hit", BigEnding = "new best", RestartHit = "restart hit", QuietEnd = "quiet end";
-    const double Margin = 4;                 // drums and bass come back only when this much more is wanted
-    const double IntroFor = 8;               // seconds without them at the start, unless it is told sooner how much is wanted
-    /// <summary>The layer that <see cref="QuietPart"/> does without.</summary>
-    public const string Band = "band";
+    readonly Song _song;
+    readonly SongMap _map;
+    readonly WayFinder _ways;
+    readonly int[] _turns, _restartTurns;    // when each place to start was used last
+    readonly List<Instruction> _play = new();
+    int _turn;
+    int _node, _from, _row, _lastJump;       // the second: the beat where it began or landed last
+    double _next, _cutAt, _began;
+    double? _length;                         // of the run
+    double? _due, _pausedAt, _leaveTrack;    // the last: until when it can stay on the track it started on
+    EndingOn? _end;                          // the ending that was told
+    bool _again;                             // starts again after it
+    bool _silent;                            // what comes next comes after silence
+    bool _soft;                              // and comes in slowly
+    (int Node, double At, Ending Ending)? _last; // the last end, until the next start
+    double? _stay;                           // what it stays at while nothing is wanted
+    double _wanted;                          // what it goes for now
 
-    readonly Preset _preset;
-    readonly FollowerSettings _song;
-    readonly double[] _energy, _lengths, _fades; // of each beat. The last is how much less things after it matter
-    readonly int _last; // the beat that has to be left, as the band's real ending starts there
-    readonly (Jump Jump, int From, int To)[] _jumps;
-    readonly ILookup<int, int> _at;   // which jumps leave on a beat
-    readonly double[] _used;          // when each was taken last
-    readonly double[] _stuck;         // from 0 to 1, for how long there will be no way to another energy
-    double[,] _value = new double[0, 0];
-    double _solvedFor = double.NaN;
-    readonly int _noEndFrom, _noEndTo; // beats of the section without an ending. The second is the first one after it
-    int _tooLong;                      // up to this one it takes too long to get through
-    int _beat, _since;
-    double _next;
-    double? _due, _pausedAt;
-    string? _end; // the clip to end with
-    bool _again;  // starts again after it
-    bool _quiet;  // no drums and bass
-    double _introUntil, _introWith;
-
-    public Follower(Preset preset)
+    /// <param name="random">Where chance comes from, which decides between ways that are about equally good.</param>
+    public Follower(Song song, Random? random = null)
     {
-        _preset = preset;
-        _song = preset.Follower ?? throw new InvalidDataException("follower: is missing");
-        var energy = _song.Energy.ToArray();
-        var beats = preset.Song.Beats;
-        _energy = beats.Select(b =>
-        {
-            int i = Math.Max(0, Array.FindLastIndex(energy, e => e[0] <= b + 0.01));
-            var part = energy[i];
-            if (part.Length < 3 || i + 1 == energy.Length) return part[1];
-            return part[1] + (part[2] - part[1]) * Math.Clamp((b - part[0]) / (energy[i + 1][0] - part[0]), 0, 1);
-        }).ToArray();
-        _last = preset.Song.BeatAt(_song.Leave);
-        _lengths = beats.Zip(beats.Skip(1), (a, b) => b - a).ToArray();
-        _fades = _lengths.Select(l => Math.Exp(-l / Foresight)).ToArray();
-        _jumps = _song.Jumps.Values.SelectMany(j => j).DistinctBy(j => (j.FromBeat, j.ToBeat)).Select(j => (j, j.FromBeat, j.ToBeat)).ToArray();
-        _at = Enumerable.Range(0, _jumps.Length).ToLookup(i => _jumps[i].From);
-        _stuck = new double[beats.Count];
-        double wait = 15;
-        for (int i = _last - 1; i >= 0; i--)
-        {
-            wait = _at[i].Any(j => Math.Abs(_energy[_jumps[j].To] - _energy[i]) >= 15) ? 0 : wait + beats[i + 1] - beats[i];
-            _stuck[i] = Math.Min(1, wait / 15);
-        }
-        _used = _jumps.Select(_ => double.MinValue).ToArray();
-        if (_song.NoEnd == null) return;
-        var none = preset.Sections[_song.NoEnd];
-        (_noEndFrom, _noEndTo) = ((none.First - 1) * preset.Song.BeatsPerBar, none.Last * preset.Song.BeatsPerBar);
+        (_song, _map) = (song, new SongMap(song));
+        _ways = new WayFinder(song, _map, random ?? new Random());
+        (_turns, _restartTurns) = (new int[song.Starts.Count], new int[song.Restart?.Beats.Length ?? 0]);
     }
 
-    public double Intensity { get; set; } = 30;
+    public double? Wanted { get; set; }
+    public bool MayExceed { get; set; }
     public bool Playing { get; private set; }
-    public bool Ending => _end != null;
-    public double Energy => !Playing ? 0 : _quiet && Quiet(_beat) is { } part ? part.Energy : _energy[_beat];
-    public double EnergyAt(double song) => _preset.Song.BeatAt(song) is >= 0 and var beat ? _energy[beat] : 0;
-    public double Position => _preset.Song.Beats[_beat];
+    /// <summary>The bucket of the last beat, counted from 1.</summary>
+    public int Heard { get; private set; }
 
-    public void Start(double now)
+    public void Start(double now, double? length)
     {
+        (_began, _length) = (now, length);
         if (Playing)
         {
-            if (_end != null) (_end, _again) = (RestartHit, true); // a new run while the end of the last one is still to come
+            if (_end == null) return;
+            // A new run while the end of the last one is still to come.
+            _again = _song.Restart != null;
+            _end = _again ? EndingOn.Restart : null;
             return;
         }
-        (Playing, _end, _again, _next, _since, _solvedFor, _due, _pausedAt) = (true, null, false, now, Apart, double.NaN, null, null);
-        (_introUntil, _introWith) = (now + IntroFor, Intensity);
-        Array.Fill(_used, double.MinValue);
-        // From the start of a part, whichever is the closest.
-        _beat = _song.Starts.Select(_preset.Song.BeatAt).MinBy(b => Math.Abs(_energy[b] - Intensity));
+        (Playing, _end, _again, _next, _due, _pausedAt, _lastJump, _row, _cutAt, _soft) = (true, null, false, now, null, null, -1, 0, double.NegativeInfinity, true);
+        _ways.Shuffle();
+        if (_last is { } last)
+        {
+            _last = null;
+            if (now - last.At < GoesOnFor && GoOn(now, last.Node, last.At, last.Ending)) return;
+        }
+        // Without one for so short a run, the one that needs the least.
+        double least = _song.Starts.Min(s => s.MinRun ?? 0), most = Math.Max(length ?? 0, least);
+        var start = _song.Starts[Turn(_turns, i => (_song.Starts[i].MinRun ?? 0) <= most)];
+        _leaveTrack = now + start.Until;
+        Begin(_map.Free(start.Beat, start.Track));
     }
 
-    public void EndAt(double? due) => _due = due;
-
-    public void End(bool big)
+    /// <summary>Right after an end the song goes on: where it was if it only rang out, and otherwise at a verse.</summary>
+    bool GoOn(double now, int node, double at, Ending ending)
     {
-        if (!Playing) return;
-        (_end, _again) = (big ? BigEnding : LastHit, false);
-        if (_due - _next > 1) _due = null; // much earlier than planned
-    }
-
-    public bool Restart()
-    {
-        if (!Playing || _end == null && _energy[_beat] < _song.Calm) return false;
-        (_end, _again, _due) = (RestartHit, true, null);
+        if (ending.Parts.Length == 0)
+        {
+            for (double until = Math.Min(now, at + ending.Ring); at < until - Tiny && _map.JumpOf(_map.First(node)) < 0; node = _map.Next(node)) at += _map.LengthOf(node);
+            _next = Math.Max(now, at);
+        }
+        else if (_song.Restart != null)
+        {
+            _next = Math.Max(now, at + ending.Parts.SkipLast(1).Sum(p => p[1] - p[0]) + HitRings);
+            node = _map.Landing(_song.Restart.Beats[Turn(_restartTurns, _ => true)], 0);
+        }
+        else return false;
+        _leaveTrack = null;
+        Begin(node);
         return true;
     }
 
-    public void Stop() => Playing = false;
+    /// <summary>Of the places that fit, the one that wasn't used for the longest time.</summary>
+    int Turn(int[] turns, Func<int, bool> fits)
+    {
+        int best = Enumerable.Range(0, turns.Length).Where(fits).MinBy(i => turns[i]);
+        turns[best] = ++_turn;
+        return best;
+    }
+
+    void Begin(int node) => (_node, _from, _silent, Heard, _stay) = (node, _map.BeatOf(node), true, _map.BucketOf(node), null);
+
+    public void Lasts(double? length) => _length = length;
+
+    public void EndAt(double? due) => _due = due;
+
+    public void End(bool best)
+    {
+        if (!Playing) return;
+        (_end, _again) = (best ? EndingOn.Best : EndingOn.End, false);
+        if (_due - _next > 1) _due = null; // much earlier than planned
+    }
+
+    public void Restart()
+    {
+        if (!Playing) return;
+        if (_song.Restart == null) _end = null; // it just plays on
+        else if (_end != null || Heard >= _song.Restart.From) (_end, _again, _due) = (EndingOn.Restart, true, null);
+    }
 
     public void Pause(double now) => _pausedAt ??= now;
 
     public void Resume(double now)
     {
         _next += now - _pausedAt ?? 0;
+        _began += now - _pausedAt ?? 0;
+        _leaveTrack += now - _pausedAt ?? 0;
         _pausedAt = null;
     }
 
-    public List<Instruction> Feed(double now)
+    /// <returns>What to play next. The list is used again by the next call.</returns>
+    public IReadOnlyList<Instruction> Feed(double now)
     {
-        var play = new List<Instruction>();
+        _play.Clear();
+        if (_silent && _pausedAt == null) _next = Math.Max(_next, now); // nothing can start in the past, and the end counts on it
         while (Playing && _pausedAt == null && _next <= now + Ahead + Tiny)
         {
-            if (_end == null && IsDue && CanHit(_beat) && now + Ahead < _due + Late) break; // how to end can still be told
-            Beat(play);
+            if (_end == null && IsDue && _map.CanEnd(_node) && now + Ahead < _due + Late) break; // how to end can still be told
+            Beat();
         }
-        return play;
+        return _play;
     }
 
-    bool IsDue => _next >= _due - Near;
+    bool IsDue => _next >= _due - SongMap.Early;
 
-    void Beat(List<Instruction> play)
+    void Beat()
     {
-        var beats = _preset.Song.Beats;
-        double stretch = Stretch();
-        if ((_end ?? (IsDue ? LastHit : null)) is { } name && EndsHere())
+        Aim();
+        if (_again && Heard < _song.Restart!.From) (_end, _again) = (null, false); // calm by now, so it can just go on
+        if ((_end ?? (IsDue ? EndingOn.End : null)) is { } on && EndsHere())
         {
-            if (name == LastHit && _quiet) name = QuietEnd; // the loud one would come out of nowhere
-            play.Add(new StopSong(_next));
-            play.Add(new PlayClip(_next, name, _preset.Clips[name], beats[_beat], stretch));
-            if (!_again)
-            {
-                (Playing, _end, _due) = (false, null, null);
-                return;
-            }
-            _next += _preset.Clips[name].Parts.Sum(p => p[1] - p[0]);
-            (_beat, _since, _end, _again, _solvedFor) = (_preset.Song.BeatAt(_song.Verse), 0, null, false, double.NaN);
+            End(on);
+            if (!Playing) return;
         }
-        CheckTime();
-        if (((_end != null || IsDue ? Out(_beat) : null) ?? Best(_beat, _since)) is { } cut)
+        int option = Choose(), node = _map.Target(option), beat = _map.BeatOf(node);
+        double land = _song.LandAt(beat);
+        Jump? jump = null;
+        if (_map.JumpOf(option) is >= 0 and var taken)
         {
-            _used[cut] = _next;
-            (_beat, _since) = (_jumps[cut].To, 0);
-            _solvedFor = double.NaN; // the same one again would be recognised
+            jump = _map.Jumps[taken];
+            (_row, _lastJump, _from) = (taken == _lastJump ? _row + 1 : 1, taken, beat);
+            (_next, land) = (_next + jump.Shift, jump.LandAt);
+            _cutAt = _next;
+            _ways.Shuffle();
         }
-        if (_again && _energy[_beat] < _song.Calm) (_end, _again) = (null, false); // calm by now, so it can just go on
-        double length = _lengths[_beat] * stretch;
-        play.Add(new PlayBar(_next, _beat / _preset.Song.BeatsPerBar + 1, new[] { beats[_beat], beats[_beat + 1] }, new[] { length }, ""));
-        if ((_beat % _preset.Song.BeatsPerBar == 0 || _since == 0) && WantsQuiet() != _quiet)
-        {
-            _quiet = !_quiet;
-            play.Add(new SetLayers(_next, new Dictionary<string, double> { [Band] = _quiet ? 0 : 1 }, 0));
-        }
+        _ways.Play(beat, _next);
+        double from = _song.Beats[beat], length = _map.LengthOf(node);
+        Heard = _map.BucketOf(node);
+        _play.Add(new PlayBeat(_next, from, _song.Beats[beat + 1], length, _map.Tracks[_map.TrackOf(node)], land, jump, Heard, _soft));
         _next += length;
-        _beat++;
-        _since = Math.Min(Apart, _since + 1);
+        if (_silent) _next -= land - from; // it starts right there
+        (_silent, _soft) = (false, false);
+        _node = _map.Next(node);
     }
 
-    QuietPart? Quiet(int beat) => _song.Quiet.FirstOrDefault(q => beat >= q.FromBeat && beat < q.ToBeat);
+    void End(EndingOn on)
+    {
+        int beat = _map.BeatOf(_node);
+        var ending = _song.Endings.Find(e => e.Fits(on, Heard)) ?? _song.Endings.Find(e => e.Fits(EndingOn.End, Heard))!;
+        _play.Add(new StopSong(_next, _song.LeaveAt(beat)));
+        _next += _song.LeaveAt(beat) - _song.Beats[beat];
+        _play.Add(new PlayEnding(_next, ending));
+        bool again = _again;
+        (_end, _again) = (null, false);
+        if (!again)
+        {
+            (Playing, _due, _last) = (false, null, (_node, _next, ending));
+            return;
+        }
+        _next += ending.Parts.Length > 0 ? ending.Parts.Sum(p => p[1] - p[0]) : ending.Ring;
+        _leaveTrack = null;
+        Begin(_map.Landing(_song.Restart!.Beats[Turn(_restartTurns, _ => true)], 0));
+        Aim();
+    }
 
-    bool WantsQuiet() => Quiet(_beat) is { } part
-        && (Intensity < part.Below + (_quiet ? Margin : 0) || Intensity == _introWith && _next < _introUntil);
+    /// <summary>Takes note of what is wanted now. Without anything it stays in the bucket that it is in.</summary>
+    void Aim()
+    {
+        if (Wanted != null) (_leaveTrack, _stay) = (null, null);
+        else _stay ??= (_song.Buckets[Heard - 1].From + _song.EndOf(Heard)) / 2;
+        _wanted = Wanted ?? _stay!.Value;
+        _map.Aim(_wanted, MayExceed, Heard, Costs.EndPart((_next - Began) / Length, _wanted));
+    }
+
+    int Choose()
+    {
+        if (_silent) return _map.First(_node);
+        if (_end != null && (_due == null || _again) && _map.EndIn(_node) is > 0 and < double.PositiveInfinity) return _map.End(_node);
+        if (_leaveTrack is { } until && _map.TrackOf(_node) != 0 && _map.BeatOf(_node) is var beat && beat % _song.BeatsPerBar == 0
+            && _next + _song.Beats[Math.Min(beat + _song.BeatsPerBar, _song.Beats.Count - 1)] - _song.Beats[beat] > until + Tiny && _map.ToMain(_node) is >= 0 and var main)
+        {
+            (_leaveTrack, _stay) = (null, null);
+            return main;
+        }
+        return _ways.Find(_node, _next, new(Heard, _from, _cutAt, _lastJump, _row), _wanted, _again ? null : _due, Began, Length); // a restart doesn't wait for the end of the new run
+    }
+
+    double Length => _length ?? Costs.UsualRun;
+    double Began => _length != null && _due - _length is { } began ? began : _began;
 
     bool EndsHere()
     {
-        if (!CanHit(_beat)) return false;
+        if (!_map.CanEnd(_node)) return false;
         if (_due != null && !_again) return IsDue; // a restart doesn't wait for the end of the new run
-        // The big peak has its own hit a moment later, which is worth the wait.
-        return !(_end == BigEnding && _song.Hit - Position is > Near and < 8);
-    }
-
-    bool NoEnd(int beat) => beat >= _noEndFrom && beat < _noEndTo;
-
-    /// <summary>The first way back out of the section without an ending.</summary>
-    int? Out(int beat) => NoEnd(beat) ? _at[beat].Where(i => _jumps[i].To < _noEndFrom).Select(i => (int?)i).FirstOrDefault() : null;
-
-    /// <summary>That section is only for when there is time to play it through before the end.</summary>
-    void CheckTime()
-    {
-        double left = Math.Max(0, Math.Floor((_due - _next ?? double.MaxValue) / Check) * Check), end = _preset.Song.Beats[_noEndTo];
-        int until = _noEndFrom;
-        while (until < _noEndTo && end - _preset.Song.Beats[until] > left) until++;
-        if (until != _tooLong) (_tooLong, _solvedFor) = (until, double.NaN);
-    }
-
-    /// <summary>Whether a last hit fits on a beat.</summary>
-    bool CanHit(int beat)
-    {
-        var song = _preset.Song;
-        if (beat % song.BeatsPerBar != 0 || NoEnd(beat)) return false;
-        int bar = beat / song.BeatsPerBar;
-        bool In(string name) => _preset.Sections[name] is var s && bar + 1 >= s.First && bar + 1 <= s.Last;
-        return beat >= _last || _song.HitOn.Holds(null, new Moment(null, null, bar % song.BarsPerRound + 1, In), _ => 0) == true;
-    }
-
-    /// <summary>How long beats last from here on, so that one with a hit comes when the end is due.</summary>
-    double Stretch()
-    {
-        if (_again || _due - _next is not (> Near and < ReadyIn and var left)) return 1;
-        double time = 0;
-        (double Off, double Stretch)? best = null;
-        for (int beat = _beat, since = _since; time * (1 - Limit) < left + 8 && beat <= _last;)
-        {
-            if (time > 0 && CanHit(beat))
-            {
-                double stretch = left / time;
-                if (Math.Abs(stretch - 1) <= Limit)
-                {
-                    // The hit of the big peak is the best one there is.
-                    double off = beat == _preset.Song.BeatAt(_song.Hit) && Math.Abs(stretch - 1) <= ForHit ? -1 : Math.Abs(stretch - 1);
-                    if (best == null || off < best.Value.Off) best = (off, stretch);
-                }
-                else if (stretch < 1) return best?.Stretch ?? 1 - Limit; // as little late as possible
-            }
-            if (beat == _last && Best(beat, since) == null) break;
-            if (Best(beat, since) is { } cut) (beat, since) = (_jumps[cut].To, 0);
-            time += _lengths[beat++];
-            since = Math.Min(Apart, since + 1);
-        }
-        return best?.Stretch is { } change && Math.Abs(change - 1) * left > Near * 0.8 ? change : 1; // nobody hears so small a difference
-    }
-
-    /// <summary>The next cut if nothing changes, and in how many seconds it comes.</summary>
-    public (Jump Jump, double In)? Next(double now)
-    {
-        if (!Playing || Ending) return null;
-        double time = _next - now;
-        for (int beat = _beat, since = _since; time < 60 && beat < _last + 1; beat++, since = Math.Min(Apart, since + 1))
-        {
-            if (Best(beat, since) is { } cut) return (_jumps[cut].Jump, time);
-            time += _lengths[beat];
-        }
-        return null;
-    }
-
-    /// <summary>The energy from now on if nothing changes: in how many seconds, and how much.</summary>
-    public List<(double In, double Energy)> Plan(double now, double seconds)
-    {
-        var plan = new List<(double, double)>();
-        double time = _next - now;
-        for (int beat = _beat, since = _since; Playing && !Ending && time < seconds && beat < _last;)
-        {
-            if (Best(beat, since) is { } cut) (beat, since) = (_jumps[cut].To, 0);
-            plan.Add((time, _energy[beat]));
-            time += _lengths[beat++];
-            since = Math.Min(Apart, since + 1);
-        }
-        return plan;
-    }
-
-    int? Best(int beat, int since)
-    {
-        Solve();
-        int? best = null;
-        double least = Stay(beat, since);
-        foreach (int i in Ways(beat, since))
-            if (Cost(i) + Stay(_jumps[i].To, 0) is var cost && cost < least - Tiny) (best, least) = (i, cost);
-        return best;
-    }
-
-    IEnumerable<int> Ways(int beat, int since) => since >= Apart || beat == _last ? _at[beat] : Enumerable.Empty<int>();
-
-    double Cost(int i) => PerCut + (100 - _jumps[i].Jump.Rating) * PerPoint + (_next - _used[i] < AgainFor ? Again : 0);
-
-    /// <summary>What it costs to play this beat and go on as well as possible.</summary>
-    double Stay(int beat, int since) => beat >= _last ? 1e6
-        : (Math.Abs(_energy[beat] - Intensity) / 100 + Stuck * _stuck[beat] + (NoEnd(beat) && beat < _tooLong ? TooLong : 0)) * _lengths[beat] + _fades[beat] * _value[beat + 1, Math.Min(Apart, since + 1)];
-
-    void Solve()
-    {
-        if (_solvedFor == Intensity) return;
-        _solvedFor = Intensity;
-        if (_value.Length == 0) _value = new double[_last + 1, Apart + 1];
-        for (int round = 0; round < 300; round++)
-        {
-            double change = 0;
-            for (int beat = _last; beat >= 0; beat--)
-                for (int since = Apart; since >= 0; since--)
-                {
-                    double value = Stay(beat, since);
-                    foreach (int i in Ways(beat, since)) value = Math.Min(value, Cost(i) + Stay(_jumps[i].To, 0));
-                    change = Math.Max(change, Math.Abs(value - _value[beat, since]));
-                    _value[beat, since] = value;
-                }
-            if (change < 1e-3) return;
-        }
+        // The peak has its own hit a moment later, which is worth the wait.
+        int beat = _map.BeatOf(_node), peak = _song.PeakOf(beat);
+        return !(_end == EndingOn.Best && peak >= 0 && _song.Beats[peak] - _song.Beats[beat] is > SongMap.Early and < PeakWait);
     }
 }

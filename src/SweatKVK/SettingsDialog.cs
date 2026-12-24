@@ -109,7 +109,7 @@ sealed class SettingsDialog : SectionDialog
             TextRenderer.DrawText(e.Graphics, (string)songs.Items[e.Index], songs.Font, Rectangle.Inflate(e.Bounds, -LogicalToDeviceUnits(8), 0), picked ? Theme.Accent : Theme.Text,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
         };
-        Button remove = null!;
+        Button export = null!, remove = null!;
         bool showing = false;
         void ShowNow()
         {
@@ -118,52 +118,78 @@ sealed class SettingsDialog : SectionDialog
             songs.Items.AddRange(Music.SongArchive.Names().ToArray<object>());
             songs.SelectedItem = current().Song;
             on.Checked = current().MusicOn;
-            remove.Enabled = songs.SelectedItem != null;
+            export.Enabled = remove.Enabled = songs.SelectedItem != null;
             showing = false;
         }
+        void Note(string text, Color? color = null) => (note.Text, note.ForeColor) = (text, color ?? Theme.Orange);
         async void Apply()
         {
-            note.Text = "";
+            Note("");
             var problem = await changed();
             if (IsDisposed) return;
-            note.Text = problem ?? "";
+            Note(problem ?? "");
             ShowNow();
         }
-        async void Add()
+        async void Import()
         {
             using var dialog = new OpenFileDialog { Filter = "Song|*.zip" };
             if (dialog.ShowDialog(this) != DialogResult.OK) return;
-            note.Text = "";
+            Note("");
             try
             {
-                var name = await Task.Run(() => Music.SongArchive.Check(dialog.FileName));
+                string? password = null;
+                if (Music.SongArchive.HasPassword(dialog.FileName))
+                {
+                    using var ask = new PasswordDialog("Import song", "Import", needed: true);
+                    if (ask.ShowDialog(this) != DialogResult.OK) return;
+                    password = ask.Password;
+                }
+                var name = await Task.Run(() => Music.SongArchive.Check(dialog.FileName, password));
                 if (IsDisposed) return;
                 if (Music.SongArchive.Names().Contains(name, StringComparer.OrdinalIgnoreCase)
                     && MessageBox.Show(this, $"Replace \"{name}\"?", Text, MessageBoxButtons.OKCancel) != DialogResult.OK) return;
-                await Task.Run(() => Music.SongArchive.Add(dialog.FileName, name));
+                await Task.Run(() => Music.SongArchive.Add(dialog.FileName, name, password));
                 current().Song = name;
             }
             catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException)
             {
-                if (!IsDisposed) note.Text = "Couldn't add it: " + e.Message;
+                if (!IsDisposed) Note("Couldn't import: " + e.Message);
                 return;
             }
             if (!IsDisposed) Apply();
+        }
+        async void Export()
+        {
+            if (songs.SelectedItem is not string name) return;
+            using var ask = new PasswordDialog("Export song", "Export...", needed: false);
+            if (ask.ShowDialog(this) != DialogResult.OK) return;
+            using var dialog = new SaveFileDialog { Filter = "Song|*.zip", FileName = name + ".zip" };
+            if (dialog.ShowDialog(this) != DialogResult.OK) return;
+            Note("Exporting...", Theme.Muted);
+            export.Enabled = false;
+            try
+            {
+                await Task.Run(() => Music.SongArchive.Export(name, dialog.FileName, ask.Password));
+                if (!IsDisposed) Note("Exported", Theme.Green);
+            }
+            catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException) { if (!IsDisposed) Note("Couldn't export: " + e.Message); }
+            if (!IsDisposed) export.Enabled = songs.SelectedItem != null;
         }
         void Remove()
         {
             if (songs.SelectedItem is not string name || MessageBox.Show(this, $"Remove \"{name}\"?", Text, MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK) return;
             try { Music.SongArchive.Remove(name); }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { note.Text = "Couldn't remove it: " + e.Message; return; }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Note("Couldn't remove it: " + e.Message); return; }
             current().Song = Music.SongArchive.Names().FirstOrDefault();
             if (current().Song == null) current().MusicOn = false;
             Apply();
         }
+        export = Theme.Button("Export...", Export);
         remove = Theme.Button("Remove", Remove);
         songs.SelectedIndexChanged += (_, _) => { if (!showing && songs.SelectedItem is string name && name != current().Song) { current().Song = name; Apply(); } };
         on.CheckedChanged += (_, _) => { if (!showing) { current().MusicOn = on.Checked; Apply(); } };
         Section("Dynamic music", "A song that follows how your run is going.", on);
-        Section("Songs", "Each song is one .zip file. The selected one plays.", songs, Line(Theme.Button("Add...", Add), remove), note);
+        Section("Songs", "Each song is one .zip file. The selected one plays.", songs, Line(Theme.Button("Import...", Import), export, remove), note);
         ShowNow();
         MusicShown = ShowNow;
     }

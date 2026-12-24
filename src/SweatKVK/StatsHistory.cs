@@ -83,35 +83,12 @@ public static class StatsHistory
     /// Highest final SPM of all finished runs of a scenario, or null if there are none. The game's own TopScores.sav isn't
     /// used: it has no run lengths, and sometimes lists another scenario's score.
     /// </summary>
-    public static double? BestSpm(string folder, string scenario) => !Directory.Exists(folder) ? null :
-        Directory.EnumerateFiles(folder, "*Stats.csv").Where(f => ScenarioOf(f) == scenario).Max(TryReadSpm);
+    public static double? BestSpm(string folder, string scenario) => Spms(folder, scenario) is { Count: > 0 } spms ? spms.Max() : null;
 
-    /// <summary>All finished runs of a scenario that lasts so many seconds, oldest first.</summary>
-    public static List<Music.PastRun> Runs(string folder, string scenario, double length = 60) => !Directory.Exists(folder) ? new() :
-        Directory.EnumerateFiles(folder, "*Stats.csv").Where(f => ScenarioOf(f) == scenario).Select(TryReadRun).OfType<Music.PastRun>()
-            .Where(r => r.Kills.LastOrDefault() <= length + 1).OrderBy(r => r.Stamp, StringComparer.Ordinal).ToList();
-
-    static Music.PastRun? TryReadRun(string path)
-    {
-        try { return ParseRun(File.ReadAllText(path), FileName.Match(Path.GetFileName(path)).Groups["end"].Value); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
-    }
-
-    static readonly Regex StartLine = new(@"^Challenge Start:,([\d:.]+)", RegexOptions.Multiline),
-        ScoreLine = new(@"^Score:,([\d.]+)", RegexOptions.Multiline),
-        KillLine = new(@"^\d+,(\d\d:\d\d:\d\d\.\d+),", RegexOptions.Multiline);
-
-    /// <returns>Null if the file says too little.</returns>
-    public static Music.PastRun? ParseRun(string csv, string stamp)
-    {
-        var inv = CultureInfo.InvariantCulture;
-        if (!TimeSpan.TryParse(StartLine.Match(csv).Groups[1].Value, inv, out var start)) return null;
-        if (!double.TryParse(ScoreLine.Match(csv).Groups[1].Value, NumberStyles.Float, inv, out var score)) return null;
-        var kills = new List<double>();
-        foreach (Match line in KillLine.Matches(csv))
-            if (TimeSpan.TryParse(line.Groups[1].Value, inv, out var at)) kills.Add(((at - start).TotalSeconds + 86400) % 86400); // may cross midnight
-        return new(stamp, score, kills.Order().ToArray());
-    }
+    /// <summary>Final SPM of all finished runs of a scenario, oldest first.</summary>
+    public static List<double> Spms(string folder, string scenario) => !Directory.Exists(folder) ? new() :
+        Directory.EnumerateFiles(folder, "*Stats.csv").Where(f => ScenarioOf(f) == scenario).Order(StringComparer.Ordinal)
+            .Select(TryReadSpm).OfType<double>().ToList();
 
     /// <summary>How many seconds a scenario's runs last, or null if the last ones differ or there are none.</summary>
     public static double? RunLength(string folder, string scenario)

@@ -125,6 +125,15 @@ public static class AlertSound
         else PlaySamples(mainVolume, trigger, samples, true);
     }
 
+    /// <summary>Plays an alert at once and from its start, even if it is still playing.</summary>
+    public static async Task RestartAsync(int mainVolume, Trigger trigger)
+    {
+        int stops = _stops;
+        if (PlayFile(mainVolume, trigger, true)) return;
+        var samples = await SamplesAsync(trigger);
+        if (stops == _stops) PlaySamples(mainVolume, trigger, samples, true);
+    }
+
     /// <summary>Ends every alert at once, also looping ones and those still waiting for their turn.</summary>
     public static void StopAlerts()
     {

@@ -148,7 +148,7 @@ public class RunMonitorTests
     public void AlertsWhenPaceDropsLater()
     {
         Assert.Empty(Play(0, 30, 950));
-        Assert.Equal(new[] { 32 }, Play(31, 59, 880)); // after one second below
+        Assert.Equal(new[] { 31 }, Play(31, 59, 880));
     }
 
     [Theory]
@@ -209,13 +209,113 @@ public class RunMonitorTests
 
 public class TriggerTests
 {
+    // The average is absurd right after a restart, as the first kill is divided by almost no time.
+    [Theory]
+    [InlineData(Metric.Spm, 1500)]
+    [InlineData(Metric.SpmPercentOfBest, 100)]
+    [InlineData(Metric.KillsPerSecond, 3)]
+    public void SpeedIsIgnoredInTheFirstSeconds(Metric metric, double value)
+    {
+        foreach (var loop in new[] { false, true })
+        {
+            var monitor = new RunMonitor();
+            var trigger = new Trigger { Metric = metric, Above = true, Value = value, After = 0, Loop = loop };
+            int? Heard(double from, double until, Func<double, int> spm)
+            {
+                for (double t = from; t < until; t += 0.25)
+                    if (monitor.Feed(new Reading(100 + (int)t, spm(t), 1, (int)t + 1, Kps: spm(t) / 60.0), t, new[] { trigger }, 1500).Count > 0) return (int)t;
+                return null;
+            }
+            Assert.Null(Heard(0, 10, t => t < 3 ? 1_000_000 : 100));
+            Assert.Empty(monitor.Looping);
+
+            monitor = new RunMonitor();
+            Assert.Equal(3, Heard(0, 10, _ => 1600)); // a really good start still counts
+        }
+    }
     [Fact]
-    public void DipsShorterThanOneSecondAreIgnored()
+    public void DipsShorterThanTheHoldTimeAreIgnored()
     {
         var monitor = new RunMonitor();
-        var below900 = new[] { new Trigger { Metric = Metric.Spm, Value = 900 } };
+        var below900 = new[] { new Trigger { Metric = Metric.Spm, Value = 900, HoldFor = 1 } };
         for (int i = 0; i < 240; i++) // one minute, dipping for 0.75 of every 3 seconds
             Assert.Empty(monitor.Feed(new Reading(i / 4, i % 12 < 3 ? 880 : 920, i / 4, i / 2), i * 0.25, below900));
+    }
+
+    [Fact]
+    public void AMissIsHeardAtTheNextReadingButNotIfItWasMisread()
+    {
+        var monitor = new RunMonitor();
+        var missed = new[] { new Trigger { Metric = Metric.Misses, Above = true, Value = 0, After = 1 } };
+        List<Trigger> Feed(double t, int misses) => monitor.Feed(new Reading(100 + (int)t, 800, (int)t, (int)(t * 2), 90, 1, 1, misses), t, missed);
+        for (double t = 0; t < 10; t += 0.12) { Assert.Empty(Feed(t, 0)); Assert.False(monitor.Unsure); }
+        Assert.Empty(Feed(10.08, 1));
+        Assert.True(monitor.Unsure);
+        Assert.Empty(Feed(10.11, 0));  // misread
+        Assert.False(monitor.Unsure);
+        Assert.Empty(Feed(10.2, 1));
+        Assert.Single(Feed(10.23, 1));
+        for (double t = 10.3; t < 20; t += 0.12) { Assert.Empty(Feed(t, 2)); Assert.False(monitor.Unsure); } // once per run
+    }
+
+    // Run seconds at which it is heard, to the half second. The misses are what the panel shows at each reading, 8 a second.
+    static string HeardMisses(Trigger trigger, Func<double, int?> misses, RunMonitor? monitor = null, double from = 0, double until = 20)
+    {
+        monitor ??= new RunMonitor();
+        var heard = new List<string>();
+        for (double t = from; t < until; t += monitor.Unsure ? 0.02 : 0.125)
+            if (monitor.Feed(new Reading(100 + (int)t, 800, (int)(t - from), (int)((t - from) * 9), 90, 1, 1, misses(t)), t, new[] { trigger }).Count > 0)
+                heard.Add((Math.Floor((t - from) * 2) / 2).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture));
+        return string.Join(" ", heard);
+    }
+
+    static Trigger EveryMiss(double above = 0) => new() { Metric = Metric.Misses, Above = true, Value = above, After = 1, EveryMiss = true };
+
+    [Fact]
+    public void EveryMissIsHeard()
+    {
+        Func<double, int?> three = t => t < 5 ? 0 : t < 5.5 ? 1 : t < 12 ? 2 : 3;
+        Assert.Equal("5.0 5.5 12.0", HeardMisses(EveryMiss(), three));
+        Assert.Equal("12.0", HeardMisses(EveryMiss(2), three));
+        Assert.Equal("", HeardMisses(EveryMiss(), t => t is > 7 and < 7.13 ? 9 : 0));      // one misread
+        Assert.Equal("5.0", HeardMisses(EveryMiss(), t => t < 5 ? 0 : t is > 7 and < 7.5 ? null : 1)); // unread for a while
+        Assert.Equal("", HeardMisses(EveryMiss(), t => t < 0.5 ? 0 : 1));                  // before its start
+    }
+
+    [Fact]
+    public void EveryMissStartsOverWithTheRunAndNeverScansWithoutEnd()
+    {
+        var monitor = new RunMonitor();
+        Assert.Equal("5.0", HeardMisses(EveryMiss(), t => t < 5 ? 0 : 1, monitor));
+        Assert.Equal("3.0", HeardMisses(EveryMiss(), t => t < 23 ? 0 : 1, monitor, 20, 40));
+
+        monitor = new RunMonitor(); // misses all the time, as when tracking
+        int readings = 0;
+        HeardMisses(EveryMiss(), t => { readings++; return (int)(t * 30); }, monitor);
+        Assert.InRange(readings, 160, 260);
+    }
+
+    [Fact]
+    public void EveryMissOnlyMeansSomethingForMissesAboveANumber()
+    {
+        var trigger = EveryMiss();
+        Assert.True(trigger.PerMiss);
+        trigger.Above = false;
+        Assert.False(trigger.PerMiss);
+        (trigger.Above, trigger.Metric) = (true, Metric.Spm);
+        Assert.False(trigger.PerMiss);
+    }
+
+    [Theory]
+    [InlineData("\"HoldFor\":1", 0)] // was the least there was
+    [InlineData("\"HoldFor\":4", 4)]
+    [InlineData("\"Hold\":1", 1)]
+    [InlineData("\"Hold\":0", 0)]
+    public void OldHoldTimesAreTakenOver(string saved, int expected)
+    {
+        var trigger = Settings.Parse("{\"Profiles\":[{\"Name\":\"Default\",\"Triggers\":[{\"Metric\":\"Misses\"," + saved + "}]}]}").Default.Triggers[0];
+        Assert.Equal(expected, trigger.HoldFor);
+        Assert.DoesNotContain("HoldFor", System.Text.Json.JsonSerializer.Serialize(trigger));
     }
 
     // One minute with steady values: when each trigger goes off, in run seconds.
@@ -249,12 +349,14 @@ public class TriggerTests
         new Trigger { Metric = Metric.Spm, Value = 900, Enabled = false }));
 
     [Fact]
-    public void CountsMisses() => // the 11th comes at 27.5 seconds and has to be seen for one more
-        Assert.Equal("0@28", Fired(new Trigger { Metric = Metric.Misses, Above = true, Value = 10, After = 5 }));
+    public void CountsMisses() => // the 11th comes at 27.5 seconds
+        Assert.Equal("0@27", Fired(new Trigger { Metric = Metric.Misses, Above = true, Value = 10, After = 5 }));
 
     [Theory]
+    [InlineData(0, 15)]
     [InlineData(1, 15)]
-    [InlineData(20, 20)]
+    [InlineData(16, 19)]
+    [InlineData(20, 23)] // speed only counts from 3 seconds on
     public void WaitsAsLongAsToldTo(int hold, int at) =>
         Assert.Equal($"0@{at}", Fired(new Trigger { Metric = Metric.Spm, Value = 900, HoldFor = hold }));
 
@@ -265,7 +367,7 @@ public class TriggerTests
         var trigger = new Trigger { Metric = Metric.Spm, Value = 900, After = 5, Before = 50, RepeatEvery = 10 };
         var at = Enumerable.Range(0, 240).Where(i => monitor // good again from 20 to 30 seconds
             .Feed(new Reading(i / 4, i is >= 80 and < 120 ? 950 : 800, i / 4, i / 2), i * 0.25, new[] { trigger }).Count > 0).Select(i => i / 4);
-        Assert.Equal(new[] { 5, 15, 31, 41 }, at);
+        Assert.Equal(new[] { 5, 15, 30, 40 }, at);
         Assert.Equal(1, monitor.Fired);
     }
 
@@ -313,7 +415,7 @@ public class TriggerTests
             monitor.Feed(new Reading(i / 4, i is >= 80 and < 120 or 40 ? 950 : 800, i / 4, i / 2), i * 0.25, new[] { trigger });
             return monitor.Looping.Count > 0;
         }).Select(i => i / 4).Distinct().ToList();
-        Assert.Equal(Enumerable.Range(5, 16).Concat(Enumerable.Range(31, 9)), on);
+        Assert.Equal(Enumerable.Range(5, 16).Concat(Enumerable.Range(30, 10)), on);
         Assert.Equal(1, monitor.Fired);
     }
 
@@ -469,7 +571,7 @@ public class SettingsTests
     public void TriggersFromBeforeKeepSoundingTheSame()
     {
         var trigger = Settings.Parse("{\"Profiles\":[{\"Name\":\"Default\",\"Triggers\":[{\"Metric\":\"Spm\",\"Value\":800,\"Sound\":\"Pips\"}]}]}").Default.Triggers[0];
-        Assert.Equal(("Pips", 1, 0, 100, 1, (int?)null), (trigger.Sound, trigger.Times, trigger.Pitch, trigger.Volume, trigger.HoldFor, trigger.RepeatEvery));
+        Assert.Equal(("Pips", 1, 0, 100, 0, (int?)null), (trigger.Sound, trigger.Times, trigger.Pitch, trigger.Volume, trigger.HoldFor, trigger.RepeatEvery));
     }
 
     [Fact]
@@ -713,6 +815,8 @@ public class TriggerTableTests
     {
         Assert.True(new Trigger { After = 15, Before = 15 }.NeverPlays);
         Assert.False(new Trigger { After = 15, Before = 16 }.NeverPlays);
+        Assert.True(new Trigger { Metric = Metric.Spm, After = 0, Before = 3 }.NeverPlays); // too early to say anything
+        Assert.False(new Trigger { Metric = Metric.Misses, After = 0, Before = 3 }.NeverPlays);
         Assert.False(new Trigger { After = 15 }.NeverPlays);
     }
 
