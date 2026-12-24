@@ -97,7 +97,7 @@ public class LiveMusicTests
     public void The_monitor_tells_when_each_run_started()
     {
         var monitor = new RunMonitor();
-        void Read(double now, int seconds, int shots) => monitor.Feed(new Reading(seconds, 500, shots, shots), now, Array.Empty<Trigger>());
+        void Read(double now, int seconds, int shots) => monitor.Feed(new Reading(seconds, 500, shots, shots), now);
         Read(0, 100, 0); Read(0.2, 100, 0);
         Assert.Equal(1, monitor.Runs);
         for (int i = 1; i <= 20; i++) Read(i, 100 + i, i * 2);

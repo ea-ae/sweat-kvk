@@ -13,16 +13,10 @@ public sealed class Overlay : IDisposable
     public const int Width = 560, Height = 230; // of the page, see overlay.html
 
     const int KnownAfter = 3;         // SPM is absurd before this second
-    const double StoppedAfter = 1.6;  // the timer unchanged this long means that the run is paused or over
 
     readonly HttpListener _listener = new();
     readonly SortedList<int, (int Spm, double? Accuracy)> _points = new(); // by second of the run
-    (int Spm, double Since)? _odd; // an SPM far from the one before, which only counts if it stays
-    int? _shots;   // of the last reading that counted
-    int _dashes;   // how many readings in a row had only dashes
-    bool _detailed; // the panel shows KPS or TTK, which not everyone has turned on
     double? _length; // of a run of this scenario, in seconds
-    double _countedAt;
     bool _finished; // the result is known
     bool _between; // the game has reset its numbers, but the next run isn't certain yet
     int _run;
@@ -85,57 +79,26 @@ public sealed class Overlay : IDisposable
         Show();
     }
 
-    /// <summary>Call after the monitor got the reading.</summary>
-    public void Feed(RunMonitor monitor, Reading reading, double now)
+    /// <summary>Call after the monitor got a reading.</summary>
+    public void Feed(RunMonitor run)
     {
-        if (monitor.Runs != _run)
+        if (run.Runs != _run)
         {
-            _run = monitor.Runs;
+            _run = run.Runs;
             Clear();
             Show();
         }
-        // What is there stays after the run, until the next one starts.
-        if (now - monitor.AdvancedAt >= StoppedAfter) return;
-
-        // Without a shot the SPM is 0, which the game shows as a dash.
-        int? into = monitor.Placed ? monitor.RunSeconds : null;
-        if (monitor.Waiting)
+        if (run.Cleared != _between)
         {
-            if (into >= KnownAfter) Add(into.Value, 0, null, now);
-            return;
-        }
-
-        // At a restart the game shows dashes for shots, KPS and TTK, first next to an SPM such as 80,053, and the monitor only
-        // knows of the new run once it had a shot. Until then the old run is hidden. Shots alone are often just not readable.
-        _detailed |= reading.Kps != null || reading.Ttk != null;
-        bool dashes = _detailed && reading is { Shots: null, Kps: null, Ttk: null };
-        _dashes = dashes ? _dashes + 1 : 0;
-        bool reset = _dashes >= 2 || _between && !(reading.Shots >= _shots);
-        if (reset != _between)
-        {
-            _between = reset;
+            _between = run.Cleared;
             Show();
         }
-        if (dashes || _between || _finished || reading.Shots < _shots || into is not (>= KnownAfter and var second) || reading.Spm is not { } read) return;
-
-        // A number close to the last one shows at once. A misread one is mostly far off, and is not seen twice. The game's own
-        // numbers are absurd for about half a second around a restart, but SPM is an average: the later in a run, the less it can
-        // change, even at four times the pace of the best run.
-        int? last = _points.Count > 0 ? _points.Values[^1].Spm : null;
-        double most = 4 * Math.Max(_best ?? 0, 2000) * Math.Min(now - _countedAt, 1.5) / second;
-        bool Near(int? other) => Math.Abs(read - other ?? int.MaxValue) <= Math.Max(Math.Max(read, other ?? 0) * 0.2, most);
-        if (!Near(last))
-        {
-            _odd = (read, Near(_odd?.Spm) ? _odd!.Value.Since : now);
-            if (now - _odd.Value.Since < (last != null ? 1.5 : 0.001)) return;
-        }        _odd = null;
-        _shots = reading.Shots ?? _shots;
-        Add(second, read, reading.Accuracy, now);
-    }
-
-    void Add(int second, int spm, double? accuracy, double now)
+        // What is there stays after the run, until the next one starts.
+        if (_between || _finished || !run.Going || !run.Placed || run.RunSeconds is not (>= KnownAfter and var second) || run.Spm is not { } spm) return;
+        Add(second, spm, run.Accuracy);
+    }    void Add(int second, int spm, double? accuracy)
     {
-        (_readAt, _countedAt) = (DateTime.Now, now);
+        _readAt = DateTime.Now;
         // The start of the run may turn out to be a little later than it seemed. The line waits then, instead of going back.
         int newest = _points.Count > 0 ? _points.Keys[^1] : 0;
         if (newest - second is > 0 and <= 3) second = newest;
@@ -153,8 +116,7 @@ public sealed class Overlay : IDisposable
     {
         _points.Clear();
         _graph++;
-        (_odd, _shots) = (null, null);
-        (_dashes, _between, _finished) = (0, false, false);
+        (_between, _finished) = (false, false);
     }
 
     void Show()

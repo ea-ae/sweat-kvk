@@ -1,16 +1,14 @@
 namespace SweatKVK;
 
 /// <summary>
-/// The one place that knows which run is going on and since when, for the alerts, the music and the overlay.
-/// Decides when triggers go off: once per run unless they repeat, and never on a single odd OCR reading.
-/// The panel's timer covers the whole session, so runs are told apart by the shot and kill
-/// counters, which go back to zero when a run starts.
+/// The one place that knows which run is going on, since when and how it goes, for the alerts, the music and the overlay.
+/// The panel's timer covers the whole session, so runs are told apart by the shot and kill counters, which go back to zero
+/// when a run starts.
 /// </summary>
 public class RunMonitor
 {
     const double TimerSlack = 2;       // seconds the panel timer may disagree with the real clock
     const double FrozenAfter = 1.6;    // timer unchanged this long means paused or finished
-    const double Rest = 0.25;          // seconds after a miss was heard before another one is checked in a hurry
     const int FreshRunShots = 3;       // so few shots means we are seeing the start of a run
     const double FreshRunSeconds = 5;  // unless it has been going on for longer than this
     const int Measured = 8, Agreeing = 6; // how many of the last measured starts have to be close to each other
@@ -20,7 +18,9 @@ public class RunMonitor
     Reading? _last, _pendingTimer;
     double _lastAt, _pendingTimerAt, _advancedAt, _restartAt;
     int? _shots, _kills, _runStart, _restartTimer, _lastMisses;
-    int _misses; // of this run, seen in two readings
+    (int Spm, double Since)? _odd; // an SPM far from the one before, which only counts if it stays
+    int? _spm; // the last one that counted, of this run
+    double _spmAt;
     int _dashes; // readings in a row in which the panel had none of what a run starts without
     bool _speeds; // the panel shows KPS or TTK at all
     (double At, int Timer)? _cleared; // when those began, or the timer went on again after that
@@ -36,23 +36,33 @@ public class RunMonitor
     bool _still; // the timer stood still since the panel had dashes
     double _backAt; // when the panel was read again after a while
     (int? Shots, int? Kills, int? RunStart, double StartedAt, bool StartSeen, bool Assumed, bool Joined, bool Stood, bool Placed) _before; // the run before the one that waits
-    readonly Dictionary<Trigger, double> _holdsSince = new();
-    readonly Dictionary<Trigger, double> _firedAt = new();
-    readonly HashSet<Trigger> _looping = new(), _doubted = new();
-
-    /// <summary>The looping triggers whose sound should be heard now.</summary>
-    public IReadOnlyCollection<Trigger> Looping => _looping;
 
     /// <summary>The last reading showed that the run ended, paused or started over, so its sounds should stop.</summary>
     public bool Interrupted { get; private set; }
 
-    /// <summary>A trigger goes off if the next reading agrees, so that one should come right away.</summary>
-    public bool Unsure { get; private set; }
+    /// <summary>The last reading was of a run that is going on, so what it says about that counts.</summary>
+    public bool Going { get; private set; }
 
-    /// <summary>How many triggers went off in this run.</summary>
-    public int Fired => _firedAt.Count;
+    /// <summary>The counters dropped, but only another reading makes it certain that the run started over.</summary>
+    public bool Restarting => _restartTimer != null;
 
-    /// <summary>Time into the current run, or null while that isn't known, as its start wasn't seen.</summary>
+    /// <summary>The numbers of the run are gone from the panel, and the next one isn't certain yet.</summary>
+    public bool Cleared => _dashes >= 2 && !Waiting;
+
+    /// <summary>The SPM of the last reading, or null if that can't be right or wasn't readable. 0 while waiting for the first shot.</summary>
+    public int? Spm { get; private set; }
+
+    /// <summary>The accuracy of the last reading, in percent.</summary>
+    public double? Accuracy { get; private set; }
+
+    /// <summary>The misses of this run, each seen in two readings.</summary>
+    public int Misses { get; private set; }
+
+    /// <summary>The last reading made <see cref="Misses"/> go up.</summary>
+    public bool Missed { get; private set; }
+
+    /// <summary>The best SPM in this scenario, if known, which tells how fast SPM can change.</summary>
+    public double? Best { get; set; }    /// <summary>Time into the current run, or null while that isn't known, as its start wasn't seen.</summary>
     public int? RunSeconds => _last?.SessionSeconds - _runStart;
 
     /// <summary>
@@ -77,12 +87,11 @@ public class RunMonitor
     public double AdvancedAt => _advancedAt;
 
     /// <param name="now">Any steadily increasing clock, in seconds.</param>
-    /// <returns>The triggers that go off now.</returns>
-    public List<Trigger> Feed(Reading reading, double now, IEnumerable<Trigger> triggers, double? bestSpm = null)
+    public void Feed(Reading reading, double now)
     {
-        var fired = new List<Trigger>();
-        Interrupted = Unsure = false;
-        if (!AcceptTimer(reading, now)) return fired;
+        Interrupted = Going = Missed = false;
+        (Spm, Accuracy) = (null, null);
+        if (!AcceptTimer(reading, now)) return;
         // When a run is restarted, the panel has dashes for shots, KPS and TTK until the first shot, for a moment next to an SPM such
         // as 80,053. Shots alone are often just not readable.
         _speeds |= reading.Kps != null || reading.Ttk != null;
@@ -95,9 +104,10 @@ public class RunMonitor
             if (_dashes == 1 || still) _cleared = null;
             _still |= still;
             if (now - _advancedAt < FrozenAfter) _cleared ??= (now, reading.SessionSeconds);
-            if (_dashes == 2) Interrupt();
+            if (_dashes == 2) Interrupted = true;
             if (blank && _dashes >= 2 && (!Waiting || _still) && _cleared is { } cleared && reading.SessionSeconds > cleared.Timer) Wait(cleared.At, cleared.Timer);
-            return fired;
+            if (Waiting && now - _advancedAt < FrozenAfter) (Going, Spm, _spm, _spmAt) = (true, 0, 0, now);
+            return;
         }
         DetectRestart(reading, now);
         _dashes = 0;
@@ -105,79 +115,42 @@ public class RunMonitor
         if (now - _advancedAt >= FrozenAfter || _restartTimer != null)
         {
             // A restart isn't certain until the next reading, but a timer that stands still is.
-            if (_restartTimer == null) Interrupt();
-            _holdsSince.Clear();
+            if (_restartTimer == null) Interrupted = true;
             _starts.Clear();
             _stood |= _advancedAt > RunStartedAt;
-            return fired;
+            return;
         }
         MeasureStart(reading, now);
-        bool missed = CountMisses(reading);
-        var active = triggers.Where(t => t.Enabled).ToList();
-        _looping.RemoveWhere(t => !t.Loop || !active.Contains(t) || RunSeconds is { } at && !t.Covers(at)); // also after switching profiles
-        foreach (var trigger in active)
-        {
-            if (trigger.PerMiss)
-            {
-                if (RunSeconds is not { } second || !trigger.Covers(second)) continue;
-                if (missed && _misses > trigger.Value)
-                {
-                    _firedAt[trigger] = now;
-                    fired.Add(trigger);
-                }
-                if (reading.Misses > _misses && reading.Misses > trigger.Value && !(now - _firedAt.GetValueOrDefault(trigger, double.MinValue) < Rest)) Unsure = true;
-                continue;
-            }
-            if (RunSeconds < trigger.KnownAfter) continue; // nothing is held yet, as a new run clears it
-            var holds = trigger.Holds(reading, bestSpm);
-            if (holds == true) _doubted.Remove(trigger);
-            if (holds == false)
-            {
-                if (_looping.Contains(trigger) && _doubted.Add(trigger)) continue; // a single misread number doesn't break the loop
-                _holdsSince.Remove(trigger);
-                _looping.Remove(trigger);
-            }
-            if (holds != true) continue; // unread is no evidence either way
-            bool first = _holdsSince.TryAdd(trigger, now);
-            if (RunSeconds is not { } run || !trigger.Covers(run)) continue;
-            double wait = Math.Max(trigger.CertainAfter, trigger.HoldFor);
-            if (first && wait == 0 && !_firedAt.ContainsKey(trigger)) Unsure = true;
-            if (first || now - _holdsSince[trigger] < wait) continue;
-            if (trigger.Loop)
-            {
-                if (!_looping.Add(trigger)) continue;
-            }
-            double at = now;
-            if (!trigger.Loop && _firedAt.TryGetValue(trigger, out var before))
-            {
-                if (!(now - before >= trigger.RepeatEvery)) continue;
-                // Readings come a little late. Counting from when it was due keeps short intervals from getting longer.
-                if (now - before - trigger.RepeatEvery < 0.5) at = before + trigger.RepeatEvery.Value;
-            }
-            _firedAt[trigger] = at;
-            fired.Add(trigger);
-        }
-        return fired;
+        Missed = CountMisses(reading);
+        (Going, Spm, Accuracy) = (true, Likely(reading.Spm, now), reading.Accuracy);
     }
 
-    /// <returns>Whether there is a new miss, which two readings in a row agree on.</returns>
+    /// <summary>
+    /// A number close to the last one counts at once. A misread one is mostly far off, and is not seen twice. The game's own numbers
+    /// are absurd for about half a second around a restart, but SPM is an average: the later in a run, the less it can change, even
+    /// at four times the pace of the best run.
+    /// </summary>
+    int? Likely(int? read, double now)
+    {
+        if (read is not { } spm) return null;
+        double most = RunSeconds is { } second ? 4 * Math.Max(Best ?? 0, 2000) * Math.Min(now - _spmAt, 1.5) / Math.Max(second, 1) : 0;
+        bool Near(int? other) => Math.Abs(spm - other ?? int.MaxValue) <= Math.Max(Math.Max(spm, other ?? 0) * 0.2, most);
+        if (!Near(_spm))
+        {
+            _odd = (spm, Near(_odd?.Spm) ? _odd!.Value.Since : now);
+            if (now - _odd.Value.Since < (_spm != null ? 1.5 : 0.001)) return null;
+        }
+        (_odd, _spm, _spmAt) = (null, spm, now);
+        return spm;
+    }    /// <returns>Whether there is a new miss, which two readings in a row agree on.</returns>
     bool CountMisses(Reading reading)
     {
         if (reading.Misses is not { } misses) return false;
         int sure = Math.Min(misses, _lastMisses ?? 0);
         _lastMisses = misses;
-        if (sure <= _misses) return false;
-        _misses = sure;
+        if (sure <= Misses) return false;
+        Misses = sure;
         return true;
-    }
-
-    /// <summary>Call when the game is no longer being read. Conditions then have to hold anew.</summary>
-    public void Interrupt()
-    {
-        Interrupted = true;
-        _holdsSince.Clear();
-        _looping.Clear();
-        _doubted.Clear();
     }
 
     bool AcceptTimer(Reading reading, double now)
@@ -197,7 +170,7 @@ public class RunMonitor
             _followed = false;
             (_dashes, _cleared) = (0, null);
             _stood = _unseen = true;
-            Interrupt();
+            Interrupted = true;
         }
         else if (reading.SessionSeconds > _last.SessionSeconds)
         {
@@ -272,9 +245,8 @@ public class RunMonitor
         (RunStartedAt, StartSeen, _runStart, _placed) = (at, sure, timer, sure);
         (Waiting, _waited, _assumed, _still) = (true, true, true, false); // restarting again looks the same, so it is a guess until measured
         (_ttk, _restartTimer, _joined, _stood, _unseen) = (null, null, false, false, false);
-        (_misses, _lastMisses) = (0, null);
+        (Misses, _lastMisses) = (0, null);
         _starts.Clear();
-        _firedAt.Clear();
     }
 
     void FirstShots(Reading reading, int shots, double now)
@@ -284,6 +256,7 @@ public class RunMonitor
         {
             // The panel was only covered: it is still the run before.
             Runs++;
+            _spm = null;
             (_shots, _kills, _runStart, RunStartedAt, StartSeen, _assumed, _joined, _stood, _placed) = _before;
             _waited = false;
         }
@@ -335,8 +308,8 @@ public class RunMonitor
         _unseen = false;
         if (another)
         {
-            (_misses, _lastMisses) = (reading.Misses ?? 0, null);
-            Interrupt();
+            (Misses, _lastMisses, _spm) = (reading.Misses ?? 0, null, null);
+            Interrupted = true;
         }
         if (known && off <= Close) _assumed = false;
         if (known && (_stood || StartSeen && off <= Close || !_assumed && !_joined && off > MostOff)) return;
@@ -344,7 +317,6 @@ public class RunMonitor
         if (!known || off > MostOff && !_waited)
         {
             Runs++;
-            _firedAt.Clear();
         }
         if (!known || off > Close) _runStart = reading.SessionSeconds - (int)Math.Round(Math.Max(0, _advancedAt - start));
         (RunStartedAt, StartSeen, _assumed, _joined) = (start, true, false, _joined || !known || off > MostOff);
@@ -363,9 +335,8 @@ public class RunMonitor
         (_ttk, _assumed, _joined, _stood, _unseen) = (null, _unseen, false, false, false);
         _shots = reading.Shots;
         _kills = reading.Kills;
-        (_misses, _lastMisses) = (0, null);
-        Interrupt();
-        _firedAt.Clear();
+        (Misses, _lastMisses, _spm) = (0, null, null);
+        Interrupted = true;
     }
 
     static bool Follows(Reading before, double beforeAt, Reading after, double now) =>

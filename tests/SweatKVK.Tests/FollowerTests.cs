@@ -1040,7 +1040,7 @@ public class FollowerTests(ITestOutputHelper output)
             if (i % 6 == 0)
             {
                 var reading = new Reading(100 + (int)Math.Clamp(now, 0, 60), run < 25 ? 900 : 1010, (int)Math.Clamp(now * 2, 0, 120), (int)Math.Clamp(now * 2, 0, 120));
-                monitor.Feed(reading, now, Array.Empty<Trigger>());
+                monitor.Feed(reading, now);
                 music.Feed(monitor, reading, now);
             }
             music.Fill(block);
@@ -1085,7 +1085,7 @@ public class FollowerTests(ITestOutputHelper output)
         {
             double now = i / 10.0; // the timer stands still for 4 seconds, then the run goes on for 60
             var reading = new Reading(100 + (int)Math.Clamp(now - 4, 0, 60), null, null, null);
-            monitor.Feed(reading, now, Array.Empty<Trigger>());
+            monitor.Feed(reading, now);
             music.Feed(monitor, reading, now);
             music.Fill(block);
         }
@@ -1105,7 +1105,7 @@ public class FollowerTests(ITestOutputHelper output)
         {
             double now = i / 10.0;
             var reading = new Reading(100 + (int)now, 900, (int)(now * 2), (int)(now * 2));
-            monitor.Feed(reading, now, Array.Empty<Trigger>());
+            monitor.Feed(reading, now);
             music.Feed(monitor, reading, now);
         }
         Assert.DoesNotContain(log, l => l.StartsWith("Paused"));
@@ -1126,7 +1126,7 @@ public class FollowerTests(ITestOutputHelper output)
             double now = i / 10.0, run = now < 20.5 ? now : now < 40 ? 21 : now - 19;
             bool hidden = now is >= 20.5 and < 30 or >= 32 and < 40;
             var reading = hidden ? null : new Reading(100 + (int)Math.Min(run, 60), 900, (int)Math.Min(run * 2, 120), (int)Math.Min(run * 2, 120));
-            if (reading != null) monitor.Feed(reading, now, Array.Empty<Trigger>());
+            if (reading != null) monitor.Feed(reading, now);
             music.Feed(monitor, reading, now);
             music.Fill(block);
             if (Math.Abs(now - 39) < 0.01) Assert.DoesNotContain("Resumed", log);

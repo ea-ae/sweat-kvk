@@ -142,7 +142,7 @@ public class PanelReaderTests
 public class RunMonitorTests
 {
     static readonly Trigger[] Below900 = { new() { Metric = Metric.Spm, Value = 900 } };
-    readonly RunMonitor _monitor = new();
+    readonly WatchedRun _monitor = new();
     double _now;
     int _session = 100; // the panel timer never restarts between runs
 
@@ -286,7 +286,7 @@ public class RunMonitorTests
     {
         foreach (double opened in new[] { 8.03, 20.4, 47.77 })
         {
-            var monitor = new RunMonitor();
+            var monitor = new WatchedRun();
             double now = 0;
             for (; now < 8; now += every)
             {
@@ -319,7 +319,7 @@ public class RunMonitorTests
         Assert.Equal((1, start), (_monitor.Runs, _monitor.RunStartedAt));
 
         // Without having seen the start they can agree on a wrong one, but not for good.
-        var opened = new RunMonitor();
+        var opened = new WatchedRun();
         for (double t = 0; t < 20; t += 0.2) opened.Feed(Panel(30 + t, 100 + (int)t, k => t < 8 ? k - 10 : k), t, Below900);
         Assert.InRange(opened.RunStartedAt, -30.3, -29.7);
     }
@@ -362,7 +362,7 @@ public class RunMonitorTests
     {
         foreach (double every in new[] { 0.12, 0.52 })
         {
-            var monitor = new RunMonitor();
+            var monitor = new WatchedRun();
             double now = 0;
             for (; now < 20; now += every) monitor.Feed(Panel(now, 100 + (int)now), now, Below900);
             for (; now < 26; now += every) monitor.Feed(Panel(20, 119), now, Below900); // the result
@@ -432,7 +432,7 @@ public class TriggerTests
     {
         foreach (var loop in new[] { false, true })
         {
-            var monitor = new RunMonitor();
+            var monitor = new WatchedRun();
             var trigger = new Trigger { Metric = metric, Above = true, Value = value, After = 0, Loop = loop };
             int? Heard(double from, double until, Func<double, int> spm)
             {
@@ -443,14 +443,14 @@ public class TriggerTests
             Assert.Null(Heard(0, 10, t => t < 3 ? 1_000_000 : 100));
             Assert.Empty(monitor.Looping);
 
-            monitor = new RunMonitor();
+            monitor = new WatchedRun();
             Assert.Equal(3, Heard(0, 10, _ => 1600)); // a really good start still counts
         }
     }
     [Fact]
     public void DipsShorterThanTheHoldTimeAreIgnored()
     {
-        var monitor = new RunMonitor();
+        var monitor = new WatchedRun();
         var below900 = new[] { new Trigger { Metric = Metric.Spm, Value = 900, HoldFor = 1 } };
         for (int i = 0; i < 240; i++) // one minute, dipping for 0.75 of every 3 seconds
             Assert.Empty(monitor.Feed(new Reading(i / 4, i % 12 < 3 ? 880 : 920, i / 4, i / 2), i * 0.25, below900));
@@ -459,7 +459,7 @@ public class TriggerTests
     [Fact]
     public void AMissIsHeardAtTheNextReadingButNotIfItWasMisread()
     {
-        var monitor = new RunMonitor();
+        var monitor = new WatchedRun();
         var missed = new[] { new Trigger { Metric = Metric.Misses, Above = true, Value = 0, After = 1 } };
         List<Trigger> Feed(double t, int misses) => monitor.Feed(new Reading(100 + (int)t, 800, (int)t, (int)(t * 2), 90, 1, 1, misses), t, missed);
         for (double t = 0; t < 10; t += 0.12) { Assert.Empty(Feed(t, 0)); Assert.False(monitor.Unsure); }
@@ -473,9 +473,9 @@ public class TriggerTests
     }
 
     // Run seconds at which it is heard, to the half second. The misses are what the panel shows at each reading, 8 a second.
-    static string HeardMisses(Trigger trigger, Func<double, int?> misses, RunMonitor? monitor = null, double from = 0, double until = 20)
+    static string HeardMisses(Trigger trigger, Func<double, int?> misses, WatchedRun? monitor = null, double from = 0, double until = 20)
     {
-        monitor ??= new RunMonitor();
+        monitor ??= new WatchedRun();
         var heard = new List<string>();
         for (double t = from; t < until; t += monitor.Unsure ? 0.02 : 0.125)
             if (monitor.Feed(new Reading(100 + (int)t, 800, (int)(t - from), (int)((t - from) * 9), 90, 1, 0.1, misses(t)), t, new[] { trigger }).Count > 0)
@@ -499,11 +499,11 @@ public class TriggerTests
     [Fact]
     public void EveryMissStartsOverWithTheRunAndNeverScansWithoutEnd()
     {
-        var monitor = new RunMonitor();
+        var monitor = new WatchedRun();
         Assert.Equal("5.0", HeardMisses(EveryMiss(), t => t < 5 ? 0 : 1, monitor));
         Assert.Equal("3.0", HeardMisses(EveryMiss(), t => t < 23 ? 0 : 1, monitor, 20, 40));
 
-        monitor = new RunMonitor(); // misses all the time, as when tracking
+        monitor = new WatchedRun(); // misses all the time, as when tracking
         int readings = 0;
         HeardMisses(EveryMiss(), t => { readings++; return (int)(t * 30); }, monitor);
         Assert.InRange(readings, 160, 260);
@@ -535,7 +535,7 @@ public class TriggerTests
     // One minute with steady values: when each trigger goes off, in run seconds.
     static string Fired(params Trigger[] triggers)
     {
-        var monitor = new RunMonitor();
+        var monitor = new WatchedRun();
         return string.Join(" ", Enumerable.Range(0, 240).SelectMany(i => monitor
             .Feed(new Reading(i / 4, 800, i / 4, i / 2, 80, 1.2, 0.7, i / 10), i * 0.25, triggers, 1000)
             .Select(t => $"{Array.IndexOf(triggers, t)}@{i / 4}")));
@@ -577,7 +577,7 @@ public class TriggerTests
     [Fact]
     public void RepeatsOnlyWhileItHolds()
     {
-        var monitor = new RunMonitor();
+        var monitor = new WatchedRun();
         var trigger = new Trigger { Metric = Metric.Spm, Value = 900, After = 5, Before = 50, RepeatEvery = 10 };
         var at = Enumerable.Range(0, 240).Where(i => monitor // good again from 20 to 30 seconds
             .Feed(new Reading(i / 4, i is >= 80 and < 120 ? 950 : 800, i / 4, i / 2), i * 0.25, new[] { trigger }).Count > 0).Select(i => i / 4);
@@ -591,7 +591,7 @@ public class TriggerTests
     [InlineData(0.4)]
     public void RepeatsEverySecondWithoutDrifting(double step)
     {
-        var monitor = new RunMonitor();
+        var monitor = new WatchedRun();
         var trigger = new Trigger { Metric = Metric.Spm, Value = 900, After = 5, Before = 50, RepeatEvery = 1 };
         int times = Enumerable.Range(0, (int)(60 / step)).Count(i =>
             monitor.Feed(new Reading((int)(i * step), 800, (int)(i * step), i), i * step, new[] { trigger }).Count > 0);
@@ -622,7 +622,7 @@ public class TriggerTests
     [Fact]
     public void LoopsOnlyWhileItHolds()
     {
-        var monitor = new RunMonitor();
+        var monitor = new WatchedRun();
         var trigger = new Trigger { Metric = Metric.Spm, Value = 900, After = 5, Before = 40, Loop = true };
         var on = Enumerable.Range(0, 240).Where(i => // good again from 20 to 30 seconds, and one misread at 10
         {
@@ -638,7 +638,7 @@ public class TriggerTests
     [InlineData(true)]  // started over: the counters drop
     public void SoundsStopWithTheRun(bool restart)
     {
-        var monitor = new RunMonitor();
+        var monitor = new WatchedRun();
         var trigger = new Trigger { Metric = Metric.Spm, Value = 900, After = 2, Loop = true };
         void Feed(int i, int seconds, int shots) => monitor.Feed(new Reading(seconds, 800, shots, shots), i * 0.25, new[] { trigger });
         for (int i = 0; i < 80; i++)
@@ -654,7 +654,7 @@ public class TriggerTests
     [Fact]
     public void LoopStopsWhenItsProfileIsNoLongerUsed()
     {
-        var monitor = new RunMonitor();
+        var monitor = new WatchedRun();
         var trigger = new Trigger { Metric = Metric.Spm, Value = 900, After = 2, Loop = true };
         for (int i = 0; i < 40; i++) monitor.Feed(new Reading(i / 4, 800, i / 4, i / 4), i * 0.25, new[] { trigger });
         Assert.Single(monitor.Looping);
@@ -665,7 +665,7 @@ public class TriggerTests
     [Fact]
     public void SilentOnceIntervalIsOver()
     {
-        var monitor = new RunMonitor();
+        var monitor = new WatchedRun();
         var trigger = new[] { new Trigger { Metric = Metric.Spm, Value = 900, After = 5, Before = 20 } };
         for (int i = 0; i < 240; i++) // drops below only at 20 seconds
             Assert.Empty(monitor.Feed(new Reading(i / 4, i < 80 ? 950 : 800, i / 4, i / 2), i * 0.25, trigger));

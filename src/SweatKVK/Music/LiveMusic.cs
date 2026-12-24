@@ -143,8 +143,9 @@ public sealed class LiveMusic : IDisposable
                     _run.Corrected(_started + offset);
                 }
             }
-            _spm = reading?.Spm ?? _spm;
-            _run.Feed(sound, reading?.Spm);
+            int? spm = reading == null || monitor.Waiting ? null : monitor.Spm;
+            _spm = spm ?? _spm;
+            _run.Feed(sound, spm);
             if (_music.Wanted is { } wanted && Math.Abs(wanted - _said ?? double.MaxValue) < Worth || _music.Wanted == _said) return;
             _said = _music.Wanted;
             if (_said != null) _log(FormattableString.Invariant($"{RunTime(_player.Now)}  {_said:0} wanted at {_spm:0} SPM"));

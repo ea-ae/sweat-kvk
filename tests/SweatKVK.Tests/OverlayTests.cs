@@ -20,8 +20,8 @@ public class OverlayTests
         for (int i = 0; i < seconds * 8; i++, _now += 0.125)
         {
             var reading = new Reading(_session + i / 8, spm(i / 8.0), i / 8, i / 4, accuracy, kps);
-            _monitor.Feed(reading, _now, Array.Empty<Trigger>());
-            overlay.Feed(_monitor, reading, _now);
+            _monitor.Feed(reading, _now);
+            overlay.Feed(_monitor);
         }
         _session += seconds;
     }
@@ -51,8 +51,8 @@ public class OverlayTests
         for (double t = 0; t < 10; t += 0.125)
         {
             var reading = new Reading(100 + (int)t, 900 + (int)t, (int)t, (int)(t * 2), 95.5);
-            monitor.Feed(reading, t, Array.Empty<Trigger>());
-            other.Feed(monitor, reading, t);
+            monitor.Feed(reading, t);
+            other.Feed(monitor);
         }
         var state = Read(other);
         Assert.Equal(Enumerable.Range(3, 7), Seconds(state));
@@ -91,8 +91,8 @@ public class OverlayTests
             for (int i = 0; i < times; i++, _now += 0.125)
             {
                 var reading = new Reading(_session + second, spm, kills, shots, shots == null ? null : 100);
-                _monitor.Feed(reading, _now, Array.Empty<Trigger>());
-                overlay.Feed(_monitor, reading, _now);
+                _monitor.Feed(reading, _now);
+                overlay.Feed(_monitor);
                 Assert.DoesNotContain("80053", overlay.State);
             }
         }
@@ -128,14 +128,13 @@ public class OverlayTests
             double? ttk = (int)(updated * 2) is > 0 and var before ? Math.Round(updated / before, 3) : null;
             var reading = new Reading(began + (int)t, 900, (int)(t * 2), (int)(t * 2), 90, ttk == null ? null : Math.Round(1 / ttk.Value, 1), ttk);
             if (change != null) reading = change(reading, count++);
-            _monitor.Feed(reading, _now, Array.Empty<Trigger>());
-            overlay.Feed(_monitor, reading, _now);
+            _monitor.Feed(reading, _now);
+            overlay.Feed(_monitor);
         }
     }
 
     void Gone(double seconds)
     {
-        _monitor.Interrupt();
         _now += seconds;
     }
 
@@ -239,8 +238,8 @@ public class OverlayTests
         for (double t = 0; t < wait; t += every, _now += every)
         {
             var reading = t < 0.5 ? new Reading(began + (int)t, 80053, 39, null) : new Reading(began + (int)t, null, null, null);
-            _monitor.Feed(reading, _now, Array.Empty<Trigger>());
-            overlay.Feed(_monitor, reading, _now);
+            _monitor.Feed(reading, _now);
+            overlay.Feed(_monitor);
             if (t < 4) continue;
             Assert.True(_monitor.Waiting && _monitor.Placed);
             Assert.InRange(_monitor.RunSeconds!.Value - t, -1.6, 1.1);
@@ -253,8 +252,8 @@ public class OverlayTests
             int before = (int)(Math.Max(0, updated - wait) * 2);
             double? ttk = before > 0 ? Math.Round(updated / before, 3) : null;
             var reading = new Reading(began + (int)t, kills == 0 ? null : (int)(kills * 600 / t), kills, shots, 100.0 * kills / shots, ttk == null ? null : Math.Round(1 / ttk.Value, 1), ttk);
-            _monitor.Feed(reading, _now, Array.Empty<Trigger>());
-            overlay.Feed(_monitor, reading, _now);
+            _monitor.Feed(reading, _now);
+            overlay.Feed(_monitor);
             Assert.InRange(_monitor.RunSeconds!.Value - t, -1.6, 1.1);
         }
         Assert.Equal((runs + 1, false), (_monitor.Runs, _monitor.Waiting)); // once
@@ -297,9 +296,9 @@ public class OverlayTests
         for (double t = 0; t < 13; t += 0.125)
         {
             var reading = new Reading(500 + (int)t, t < 12 ? 900 : 950, (int)(t * 2), (int)(t * 2), 90);
-            _monitor.Feed(reading, t, Array.Empty<Trigger>());
-            if (t >= 2) corrected.Feed(reading with { Shots = reading.Shots - 4 }, t, Array.Empty<Trigger>());
-            overlay.Feed(t < 12 ? _monitor : corrected, reading, t);
+            _monitor.Feed(reading, t);
+            if (t >= 2) corrected.Feed(reading with { Shots = reading.Shots - 4 }, t);
+            overlay.Feed(t < 12 ? _monitor : corrected);
         }
         Assert.Equal((12, 10), (_monitor.RunSeconds, corrected.RunSeconds));
         Assert.Equal(950, Read(overlay).GetProperty("spm").GetInt32());
@@ -315,8 +314,8 @@ public class OverlayTests
         foreach (var shots in new int?[] { null, null, null, null, 45 })
         {
             var reading = new Reading(_session, 900, 10, shots, 90, 1.8, 0.55);
-            _monitor.Feed(reading, _now, Array.Empty<Trigger>());
-            overlay.Feed(_monitor, reading, _now);
+            _monitor.Feed(reading, _now);
+            overlay.Feed(_monitor);
             Assert.Equal(before, Seconds(Read(overlay)).Take(before.Length));
             _now += 0.125;
         }
@@ -331,9 +330,9 @@ public class OverlayTests
         var last = new Reading(_session - 1, 1100, 19, 39, 90);
         for (int i = 0; i < 80; i++, _now += 0.125)
         {
-            _monitor.Feed(last, _now, Array.Empty<Trigger>());
+            _monitor.Feed(last, _now);
             overlay.Follow("a", 1100, null); // the game saved the run, which is the best now
-            overlay.Feed(_monitor, last, _now);
+            overlay.Feed(_monitor);
         }
         Assert.Equal(before, overlay.State);
         overlay.Follow("b", null, null);
@@ -394,8 +393,8 @@ public class OverlayTests
         for (int i = 0; i < 4; i++, _now += 0.125)
         {
             var reading = new Reading(_session, 900, 9, null, 90); // the shots can't be read for a moment
-            _monitor.Feed(reading, _now, Array.Empty<Trigger>());
-            overlay.Feed(_monitor, reading, _now);
+            _monitor.Feed(reading, _now);
+            overlay.Feed(_monitor);
         }
         Assert.Equal(before, Seconds(Read(overlay)).Take(before.Length));
     }

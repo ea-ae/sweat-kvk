@@ -610,6 +610,7 @@ public class MainForm : Form
         {
             var reader = new PanelReader();
             var monitor = new RunMonitor();
+            var rules = new AlertRules();
             var clock = Stopwatch.StartNew();
             PanelReader.Panel? panel = null;
             Rectangle lastGame = default;
@@ -633,7 +634,7 @@ public class MainForm : Form
                         if (seenKovaaks && kovaaks.Count == 0)
                         {
                             // The game was closed: start afresh when it is back.
-                            monitor = new RunMonitor();
+                            (monitor, rules) = (new RunMonitor(), new AlertRules());
                             panel = null;
                             (_found, _missing) = (null, false);
                             _music?.Quit();
@@ -655,7 +656,7 @@ public class MainForm : Form
                     if (!_settings.Enabled && _music == null && _overlay == null)
                     {
                         // Off means off: nothing is captured, and runs are tracked afresh once back on.
-                        monitor = new RunMonitor();
+                        (monitor, rules) = (new RunMonitor(), new AlertRules());
                         panel = null;
                         ShowStatus(Theme.Muted, "Alerts disabled");
                     }
@@ -704,10 +705,12 @@ public class MainForm : Form
                             else
                             {
                                 misses = 0;
-                                var fired = monitor.Feed(reading, now, _settings.Enabled ? _settings.ProfileFor(_playing).Triggers : Enumerable.Empty<Trigger>(), _best);
-                                if (monitor.Unsure) wait = 1;
+                                monitor.Best = _best;
+                                monitor.Feed(reading, now);
+                                var fired = rules.Feed(monitor, reading, now, _settings.Enabled ? _settings.ProfileFor(_playing).Triggers : Enumerable.Empty<Trigger>());
+                                if (rules.Unsure) wait = 1;
                                 _music?.Feed(monitor, reading, now);
-                                _overlay?.Feed(monitor, reading, now);
+                                _overlay?.Feed(monitor);
                                 if (monitor.Interrupted) AlertSound.StopAlerts();
                                 foreach (var trigger in fired)
                                 {
@@ -715,13 +718,13 @@ public class MainForm : Form
                                     else if (!trigger.Loop) _ = AlertSound.QueueAsync(_volume.Value, trigger);
                                     _table.Flash(trigger);
                                 }
-                                AlertSound.Loop(_volume.Value, monitor.Looping);
+                                AlertSound.Loop(_volume.Value, rules.Looping);
                                 if (reading.Spm is { } spm)
                                 {
                                     _foundAt = now;
                                     _found = $"SPM found: {spm:N0}"
                                         + (reading.Accuracy is { } accuracy ? $" \u00B7 accuracy {accuracy:N1}%" : "") + (monitor.RunSeconds is { } run
-                                        ? $" \u00B7 {run}s into run{(monitor.Fired > 0 ? $" \u00B7 {monitor.Fired} triggered" : "")}"
+                                        ? $" \u00B7 {run}s into run{(rules.Fired > 0 ? $" \u00B7 {rules.Fired} triggered" : "")}"
                                         : " \u00B7 waiting for next run");
                                     ShowStatus(Theme.Green, _found);
                                 }
@@ -738,7 +741,7 @@ public class MainForm : Form
                 if (!playing)
                 {
                     // Left the game or its run, or alerts are off: even a long sound ends here.
-                    monitor.Interrupt();
+                    rules.Interrupt();
                     AlertSound.StopAlerts();
                 }
                 await Task.Delay(wait, stop);
