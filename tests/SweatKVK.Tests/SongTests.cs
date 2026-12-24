@@ -219,6 +219,33 @@ public class SongFileTests
         new Follower(song).Start(0, 60);
     }
 
+    [Fact]
+    public void The_example_in_the_description_works()
+    {
+        var folder = new DirectoryInfo(AppContext.BaseDirectory);
+        while (!File.Exists(Path.Combine(folder!.FullName, "docs", "song-format.md"))) folder = folder.Parent;
+        var text = File.ReadAllText(Path.Combine(folder.FullName, "docs", "song-format.md")).ReplaceLineEndings("\n");
+        const string begin = "```jsonc\n";
+        int from = text.IndexOf(begin) + begin.Length;
+        var song = Song.Parse(text[from..text.IndexOf("```", from)]);
+        Assert.Equal((4, 60), (song.Jumps.Count, song.LeaveBeat));
+
+        // It gets up, down and up again.
+        var music = new Follower(song, new Random(1));
+        music.Start(0, null);
+        foreach (var (wanted, bucket, start) in new[] { (100, 2, 0), (10, 1, 60), (100, 2, 120) })
+        {
+            music.Wanted = wanted;
+            bool heard = false;
+            for (double now = start; now < start + 60; now += 0.125)
+            {
+                music.Feed(now);
+                heard |= music.Heard == bucket;
+            }
+            Assert.True(heard);
+        }
+    }
+
     // ---- Zips
 
     static byte[] Wav(double seconds)

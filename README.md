@@ -40,6 +40,8 @@ It just reads the session stats on your screen and KovaaK's own saved files. It 
 Off by default. Settings > Music can play a song that follows how your run is going. A song is a zip with the audio and the
 places to cut it at. None are included, but you can import and export them there, with a password if you like.
 
+Want to make your own? See the [song format](docs/song-format.md).
+
 ## Building
 
 `dotnet publish src/SweatKVK -p:PublishProfile=standalone` with .NET SDK 11.0.101.
