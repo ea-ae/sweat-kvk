@@ -2,6 +2,7 @@ using System.Drawing;
 using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using SweatKVK;
 using Xunit;
@@ -359,6 +360,42 @@ public class OverlayTests
         var bounds = ScreenOverlay.BoundsIn(new Rectangle(100, 50, 2560, 1440), place, ScreenSize.Medium);
         Assert.Equal(new Size(561, 230), bounds.Size);
         Assert.True(Math.Abs(bounds.X - x) <= 1 && Math.Abs(bounds.Y - y) <= 1, bounds.ToString());
+    }
+
+    [DllImport("user32.dll")] static extern bool GetWindowDisplayAffinity(IntPtr window, out uint affinity);
+
+    [Fact]
+    public void IsLeftOutOfCapturesOnlyIfWanted()
+    {
+        var settings = new Settings();
+        Assert.True(settings.Overlays[0].ScreenUncaptured);
+        (settings.Overlays[0].Scale, settings.Overlays[0].ScreenUncaptured) = (OverlayScale.Log, false);
+        var saved = Settings.Parse(settings.ToJson()).Overlays[0];
+        Assert.Equal((OverlayScale.Log, false), (saved.Scale, saved.ScreenUncaptured));
+
+        uint hidden = 99, shown = 99;
+        var thread = new Thread(() =>
+        {
+            using var screen = (ScreenOverlay)Activator.CreateInstance(typeof(ScreenOverlay), true)!;
+            screen.LeaveOut(true);
+            GetWindowDisplayAffinity(screen.Handle, out hidden);
+            screen.LeaveOut(false);
+            GetWindowDisplayAffinity(screen.Handle, out shown);
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+        Assert.Equal((0x11u, 0u), (hidden, shown));
+    }
+
+    [Theory]
+    [InlineData("true", OverlayScale.Fixed), InlineData("false", OverlayScale.Automatic)]
+    public void KeepsTheScaleOfVersion150(string saved, OverlayScale scale)
+    {
+        var settings = Settings.Parse("{\"Overlays\":[{\"Id\":1,\"FixedScale\":" + saved + "}]}");
+        Assert.Equal(scale, settings.Overlays[0].Scale);
+        Assert.DoesNotContain("FixedScale", settings.ToJson());
+        Assert.Equal(scale, Settings.Parse(settings.ToJson()).Overlays[0].Scale);
     }
 
     [Fact]

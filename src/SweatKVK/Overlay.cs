@@ -77,7 +77,7 @@ public sealed class Overlay : IDisposable
     /// <summary>Applies how the overlays look.</summary>
     public void Dress(IEnumerable<OverlayLook> looks) => _looks = looks.ToDictionary(l => l.Id, l => (JsonSerializer.Serialize(new
     {
-        style = l.Style.ToString().ToLowerInvariant(), pace = l.Pace, accuracy = l.Accuracy, @fixed = l.FixedNumbers, still = l.FixedScale,
+        style = l.Style.ToString().ToLowerInvariant(), pace = l.Pace, accuracy = l.Accuracy, @fixed = l.FixedNumbers, scale = l.Scale.ToString().ToLowerInvariant(),
         lead = l.Lead, glint = l.Glint, shine = l.Shine, sparks = l.Sparks, pulse = l.Pulse,
     }), l.ObsOn, l.ScreenFade ?? 0));
 

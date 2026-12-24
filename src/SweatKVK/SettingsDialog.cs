@@ -181,8 +181,8 @@ sealed class SettingsDialog : SectionDialog
         var style = Choice("Style", new[] { "Lines", "Panel", "Keys" }, l => (int)l.Style, (l, i) => l.Style = (OverlayStyle)i);
         var numbers = Choice("Numbers", new[] { "At the lines", "Fixed" }, l => l.FixedNumbers ? 1 : 0, (l, i) => l.FixedNumbers = i == 1);
         parts.Add(() => numbers.Enabled = shown.Style == OverlayStyle.Lines); // the others have their own place for them
-        var scale = Choice("Scale", new[] { "Automatic", "Fixed" }, l => l.FixedScale ? 1 : 0, (l, i) => l.FixedScale = i == 1);
-        Tips.SetToolTip(scale, "Fixed: the PB stays in place and the graph never rescales");
+        var scale = Choice("Scale", new[] { "Automatic", "Linear around PB", "Log around PB", "Fixed log" }, l => (int)l.Scale, (l, i) => l.Scale = (OverlayScale)i);
+        Tips.SetToolTip(scale, "Automatic: fits the graph to the run\nAround PB: the PB stays in place, the rest rescales\nFixed log: nothing ever rescales");
         Section("Look", "",
             Row("Style", style, Name("Numbers"), numbers),
             Row("Scale", scale),
@@ -237,7 +237,8 @@ sealed class SettingsDialog : SectionDialog
             }, () => Switched(screenNote)), screenNote),
             Row("Position", Choice("Position", new[] { "Top left", "Top", "Top right", "Bottom left", "Bottom", "Bottom right" }, l => (int)l.ScreenPlace, (l, i) => l.ScreenPlace = (ScreenPlace)i),
                 Name("Size"), Choice("Size", new[] { "Small", "Medium", "Large" }, l => (int)l.ScreenSize, (l, i) => l.ScreenSize = (ScreenSize)i)),
-            Row("Fade out", fade));
+            Row("Fade out", fade, Switch("Hide from capture", "Leaves it out of recordings and streams of the screen.\nIf off, keep it clear of the stats panel, which is read from the screen too",
+                l => l.ScreenUncaptured, (l, v) => l.ScreenUncaptured = v, () => { })));
 
         // Equally high, so that switching doesn't move anything.
         static FlowLayoutPanel Pane(params Control[] controls)

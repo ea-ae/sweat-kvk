@@ -9,7 +9,8 @@ public enum ScreenSize { Small, Medium, Large }
 
 /// <summary>
 /// Shows the page of the <see cref="Overlay"/> on top of the game, in a window of its own that lets every click through and
-/// never takes the focus. Nothing is put into the game. Recordings of the screen leave it out, and so does our own reading.
+/// never takes the focus. Nothing is put into the game. Recordings of the screen leave it out if
+/// the user wants that, and then so does our own reading.
 /// </summary>
 public sealed class ScreenOverlay : Form
 {
@@ -25,6 +26,7 @@ public sealed class ScreenOverlay : Form
 
     readonly WebView2 _view = new() { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.Transparent };
     string _url = "";
+    bool? _uncaptured;
 
     ScreenOverlay()
     {
@@ -74,7 +76,7 @@ public sealed class ScreenOverlay : Form
         var blur = new BlurBehind { Flags = 3, Enable = true, Region = CreateRectRgn(0, 0, -1, -1) };
         DwmEnableBlurBehindWindow(Handle, ref blur);
         DeleteObject(blur.Region);
-        SetWindowDisplayAffinity(Handle, 0x11); // left out of captures
+        _uncaptured = null; // a new window doesn't have it yet
     }
 
     protected override void OnPaintBackground(PaintEventArgs e) => e.Graphics.Clear(Color.Black); // which is transparent here
@@ -90,9 +92,18 @@ public sealed class ScreenOverlay : Form
         }
         var url = $"{Overlay.Address}{look.Id}?screen";
         if (url != _url) _view.CoreWebView2.Navigate(_url = url);
+        LeaveOut(look.ScreenUncaptured);
         var bounds = BoundsIn(area, look.ScreenPlace, look.ScreenSize);
         if (Bounds != bounds) Bounds = bounds;
         if (!Visible) Show();
+    }
+
+    /// <summary>Leaves it out of what captures the screen, or not.</summary>
+    public void LeaveOut(bool uncaptured)
+    {
+        _ = Handle; // making it forgets what was set
+        if (uncaptured != _uncaptured) SetWindowDisplayAffinity(Handle, uncaptured ? 0x11u : 0);
+        _uncaptured = uncaptured;
     }
 
     public static Rectangle BoundsIn(Rectangle game, ScreenPlace place, ScreenSize size)
