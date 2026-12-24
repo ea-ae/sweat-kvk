@@ -26,6 +26,7 @@ public class RunMonitor
     (double At, int Timer)? _cleared; // when those began, or the timer went on again after that
     readonly List<double> _starts = new(); // of this run, as measured lately
     double? _ttk; // the last one read
+    int _shotsAt; // the panel's timer when shots were last read, or before the panel wasn't read for a while
     bool _assumed; // the start of the run is a guess, until it was measured
     bool _joined; // the start was only measured, and never seen
     bool _stood; // the run was paused, so the time since its start is no longer the time it ran
@@ -95,10 +96,11 @@ public class RunMonitor
         (Spm, Accuracy) = (null, null);
         if (!AcceptTimer(reading, now)) return;
         // When a run is restarted, the panel has dashes for shots, KPS and TTK until the first shot, for a moment next to an SPM such
-        // as 80,053. Shots alone are often just not readable.
+        // as 80,053. Shots alone are often just not readable, and then the SPM goes on as before.
         _speeds |= reading.Kps != null || reading.Ttk != null;
         bool blank = reading is { Shots: null, Kills: null, Accuracy: null, Kps: null, Ttk: null };
-        if (reading.Shots == null && (_shots != null && _speeds || blank) && (_dashes >= 2 || reading.Kps == null && reading.Ttk == null))
+        bool goesOn = _dashes == 0 && reading.Spm > 0 && reading.Spm <= _spm * 1.2;
+        if (reading.Shots == null && !goesOn && (_shots != null && _speeds || blank) && (_dashes >= 2 || reading.Kps == null && reading.Ttk == null))
         {
             // After a run that ended, the timer stands still until the next one starts.
             bool still = now - Math.Max(_advancedAt, _backAt) >= FrozenAfter;
@@ -237,6 +239,9 @@ public class RunMonitor
             return; // kills contradict it: misread, keep the old count
         }
         _restartTimer = null;
+        // Without kills the start can't be measured. But a run that began meanwhile can't have as many shots in less than half the time.
+        if (_unseen && !(_kills > 0 || reading.Kills > 0) && _runStart is { } began && shots >= _shots && 2 * (reading.SessionSeconds - _shotsAt) < _shotsAt - began) _unseen = false;
+        if (!_unseen) _shotsAt = reading.SessionSeconds;
         _followed = true;
         _shots = shots;
         _kills = reading.Kills ?? _kills;
@@ -277,6 +282,7 @@ public class RunMonitor
             }
         }
         _shots = shots;
+        _shotsAt = reading.SessionSeconds;
         _kills = reading.Kills ?? _kills;
     }
 
@@ -338,7 +344,9 @@ public class RunMonitor
         _runStart = sessionSeconds - (int)soFar;
         _restartTimer = null;
         _starts.Clear();
-        (_placed, _waited, Waiting, Cleared) = (_followed, false, false, false);
+        // Without kills it can't be measured, but after looking away it is still known if the timer hardly went on since the run before.
+        (_placed, _waited, Waiting, Cleared) = (_followed || !(_kills > 0 || reading.Kills > 0) && sessionSeconds - _shotsAt is >= 0 and <= 2, false, false, false);
+        _shotsAt = reading.SessionSeconds;
         (_ttk, _assumed, _joined, _stood, _unseen) = (null, _unseen, false, false, false);
         _shots = reading.Shots;
         _kills = reading.Kills;

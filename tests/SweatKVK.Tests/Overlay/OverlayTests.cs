@@ -242,6 +242,63 @@ public class OverlayTests
         }
     }
 
+    /// <summary>Feeds a part of a run without kills, as when tracking. The score is 1,000 less a point per second.</summary>
+    void Track(Overlay overlay, int began, double from, double to, Func<Reading, int, Reading>? change = null)
+    {
+        int count = 0;
+        for (double t = from; t < to; t += 0.12, _now += 0.12)
+        {
+            var reading = new Reading(began + (int)t, (int)((1000 - t) * 60 / Math.Max(t, 0.5)), null, (int)(t * 110), 50, null, null, (int)(t * 55));
+            _monitor.Feed(change?.Invoke(reading, count) ?? reading, _now);
+            overlay.Feed(_monitor);
+            count++;
+        }
+    }
+
+    // As recorded: without kills there is no time to kill either, so nothing to measure the start by.
+    [Fact]
+    public void ARunWithoutKillsGoesOnAfterLookingAway()
+    {
+        using var overlay = new Overlay();
+        overlay.Follow("a", 1000, null);
+        Part(overlay, 500, 0, 12, 0.12); // the panel has shown KPS and TTK before
+        Track(overlay, 512, 0, 6);
+        Gone(8);
+        Track(overlay, 512, 6, 20); // the timer stood still
+        EndsAt(19, overlay);
+        int runs = _monitor.Runs;
+        Gone(8);
+        Track(overlay, 532, 0.3, 10); // restarted while away
+        Assert.Equal(runs + 1, _monitor.Runs);
+        EndsAt(9, overlay);
+    }
+
+    [Fact]
+    public void ALongTimeAwayWithoutKillsMayBeAnotherRun()
+    {
+        using var overlay = new Overlay();
+        overlay.Follow("a", 1000, null);
+        Part(overlay, 500, 0, 12, 0.12);
+        Track(overlay, 512, 0, 6);
+        Gone(30);
+        Track(overlay, 530, 12, 20);
+        Assert.True(Seconds(Read(overlay)).All(second => second <= 6));
+    }
+
+    [Fact]
+    public void UnreadableShotsDoNotHideARun()
+    {
+        using var overlay = new Overlay();
+        overlay.Follow("a", 1000, null);
+        Part(overlay, 500, 0, 12, 0.12);
+        Track(overlay, 512, 0, 30, (r, i) =>
+        {
+            if (i > 60) Assert.NotEmpty(Seconds(Read(overlay)));
+            return i > 60 && i % 10 < 4 ? r with { Shots = null, Accuracy = null, Misses = null } : r;
+        });
+        EndsAt(29, overlay);
+    }
+
     // Seen in the recording: looking away between the end of a run and the next one brought the old graph back for a moment.
     [Theory]
     [InlineData(0.12), InlineData(0.52)]
@@ -456,10 +513,10 @@ public class OverlayTests
     public void IsLeftOutOfCapturesOnlyIfWanted()
     {
         var settings = new Settings();
-        Assert.True(settings.Overlays[0].ScreenUncaptured);
-        (settings.Overlays[0].Scale, settings.Overlays[0].ScreenUncaptured) = (OverlayScale.Log, false);
+        Assert.False(settings.Overlays[0].ScreenUncaptured);
+        (settings.Overlays[0].Scale, settings.Overlays[0].ScreenUncaptured) = (OverlayScale.Log, true);
         var saved = Settings.Parse(settings.ToJson()).Overlays[0];
-        Assert.Equal((OverlayScale.Log, false), (saved.Scale, saved.ScreenUncaptured));
+        Assert.Equal((OverlayScale.Log, true), (saved.Scale, saved.ScreenUncaptured));
 
         uint hidden = 99, shown = 99;
         var thread = new Thread(() =>

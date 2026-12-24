@@ -39,7 +39,7 @@ public class OverlayLook
     public ScreenPlace ScreenPlace { get; set; } = ScreenPlace.Top;
     public ScreenSize ScreenSize { get; set; } = ScreenSize.Medium;
     /// <summary>Leaves it out of recordings and streams of the screen.</summary>
-    public bool ScreenUncaptured { get; set; } = true;
+    public bool ScreenUncaptured { get; set; }
     /// <summary>The percentage of a run after which it fades out on the screen until the end, or null for never. It never does in OBS.</summary>
     public int? ScreenFade { get; set; }
 
