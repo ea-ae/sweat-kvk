@@ -78,6 +78,49 @@ public class OverlayTests
         Assert.Equal(800, Read(overlay).GetProperty("spm").GetInt32());
     }
 
+    // As read from a recording of a restart in the middle of a run.
+    [Fact]
+    public void ARestartNeverShowsTheAbsurdSpmOfTheGame()
+    {
+        using var overlay = new Overlay();
+        Play(overlay, 13, _ => 900);
+        void Next(int second, int? spm, int? kills, int? shots, int times)
+        {
+            for (int i = 0; i < times; i++, _now += 0.125)
+            {
+                var reading = new Reading(_session + second, spm, kills, shots, shots == null ? null : 100);
+                _monitor.Feed(reading, _now, Array.Empty<Trigger>());
+                overlay.Feed(_monitor, reading, _now);
+                Assert.DoesNotContain("80053", overlay.State);
+            }
+        }
+        Next(0, 80053, 12, null, 4);
+        Assert.Empty(Seconds(Read(overlay)));
+        Next(1, 0, 0, null, 5);
+        Next(1, 519, 1, 1, 3);
+        Next(2, 838, 3, 3, 8);
+        Next(3, 955, 5, 5, 8);
+        Assert.Empty(Seconds(Read(overlay)));
+        Next(4, 1037, 6, 6, 8);
+        Assert.Equal(1037, Read(overlay).GetProperty("spm").GetInt32());
+    }
+
+    [Fact]
+    public void UnreadableShotsNeverHideTheRun()
+    {
+        using var overlay = new Overlay();
+        Play(overlay, 10, _ => 900);
+        var before = Seconds(Read(overlay));
+        foreach (var shots in new int?[] { null, null, null, null, 45 })
+        {
+            var reading = new Reading(_session, 900, 10, shots, 90, 1.8, 0.55);
+            _monitor.Feed(reading, _now, Array.Empty<Trigger>());
+            overlay.Feed(_monitor, reading, _now);
+            Assert.Equal(before, Seconds(Read(overlay)).Take(before.Length));
+            _now += 0.125;
+        }
+    }
+
     [Fact]
     public void KeepsTheRunAndItsOldBestAfterTheEnd()
     {

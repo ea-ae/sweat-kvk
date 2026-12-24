@@ -17,7 +17,10 @@ public sealed class Overlay : IDisposable
 
     readonly HttpListener _listener = new();
     readonly SortedList<int, (int Spm, double? Accuracy)> _points = new(); // by second of the run
-    readonly Queue<int> _latest = new();
+    int? _odd;     // an SPM far from the one before, which only counts if the next one is like it
+    int? _shots;   // of the last reading that counted
+    int _dashes;   // how many readings in a row had only dashes
+    bool _between; // the game has reset its numbers, but the next run isn't certain yet
     int _run;
     string? _scenario;
     // Of before the run, so that a new best is still seen to be above the old one.
@@ -52,8 +55,7 @@ public sealed class Overlay : IDisposable
         if (scenario != _scenario)
         {
             _scenario = scenario;
-            _points.Clear();
-            _latest.Clear();
+            Clear();
             (_best, _pace) = (null, null);
         }
         else if (parts == _parts && (_best != null && _points.Count > 0 || best == _best && pace == _pace)) return;
@@ -68,31 +70,54 @@ public sealed class Overlay : IDisposable
         if (monitor.Runs != _run)
         {
             _run = monitor.Runs;
-            _points.Clear();
-            _latest.Clear();
+            Clear();
             Show();
         }
         // What is there stays after the run, until the next one starts.
-        if (!(monitor.RunSeconds >= KnownAfter) || now - monitor.AdvancedAt >= StoppedAfter || reading.Spm is not { } read) return;
+        if (now - monitor.AdvancedAt >= StoppedAfter) return;
 
-        // The middle one of three, so that a single misread number never shows.
-        _latest.Enqueue(read);
-        if (_latest.Count > 3) _latest.Dequeue();
-        if (_latest.Count < 3) return;
-        _points[monitor.RunSeconds.Value] = (_latest.Order().ElementAt(1), reading.Accuracy ?? (_points.Count > 0 ? _points.Values[^1].Accuracy : null));
+        // At a restart the game shows dashes for shots, KPS and TTK, first next to an SPM such as 80,053, and the monitor only
+        // knows of the new run once it had a shot. Until then the old run is hidden. Shots alone are often just not readable.
+        bool dashes = reading is { Shots: null, Kps: null, Ttk: null };
+        _dashes = dashes ? _dashes + 1 : 0;
+        bool reset = _dashes >= 2 || _between && !(reading.Shots >= _shots);
+        if (reset != _between)
+        {
+            _between = reset;
+            Show();
+        }
+        if (dashes || _between || reading.Shots < _shots || !(monitor.RunSeconds >= KnownAfter) || reading.Spm is not { } read) return;
+
+        // A number close to the last one shows at once. A misread one is mostly far off, and is not seen twice.
+        bool Near(int? other) => Math.Abs(read - other ?? int.MaxValue) <= Math.Max(read, other ?? 0) * 0.2;
+        if (!Near(_points.Count > 0 ? _points.Values[^1].Spm : null) && !Near(_odd))
+        {
+            _odd = read;
+            return;
+        }
+        _odd = null;
+        _shots = reading.Shots ?? _shots;
+        _points[monitor.RunSeconds.Value] = (read, reading.Accuracy ?? (_points.Count > 0 ? _points.Values[^1].Accuracy : null));
         Show();
+    }
+
+    void Clear()
+    {
+        _points.Clear();
+        (_odd, _shots, _dashes, _between) = (null, null, 0, false);
     }
 
     void Show()
     {
-        (int Spm, double? Accuracy)? last = _points.Count > 0 ? _points.Values[^1] : null;
+        (int Spm, double? Accuracy)? last = _points.Count > 0 && !_between ? _points.Values[^1] : null;
         _state = _best == null && last == null ? "null" : JsonSerializer.Serialize(new
         {
             run = _run, spm = last?.Spm, accuracy = _parts.Accuracy ? last?.Accuracy : null, best = _best, effects = _parts.Effects, @fixed = _parts.Fixed,
-            points = _points.Select(p => new double?[] { p.Key, p.Value.Spm, _parts.Accuracy ? p.Value.Accuracy : null }),
+            points = _points.Where(_ => !_between).Select(p => new double?[] { p.Key, p.Value.Spm, _parts.Accuracy ? p.Value.Accuracy : null }),
             pace = !_parts.Pace ? null : _pace?.Where(p => p.Second >= KnownAfter - 0.1).Select(p => new[] { Math.Round(p.Second, 2), Math.Round(p.Spm, 1) }),
         });
     }
+
     async Task ServeAsync()
     {
         using var file = typeof(Overlay).Assembly.GetManifestResourceStream("overlay.html")!;

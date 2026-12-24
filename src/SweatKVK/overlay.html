@@ -198,7 +198,10 @@ function draw(s, v, glide) {
   // above SPM while it is ahead, below once it was overtaken. Or they all stay where they are.
   const ySpm = s.fixed ? FIXED : clamp(y(v.spm), 26, H - 26);
   if (s.best) {
-    v.over = v.spm >= s.best * (v.over ? 0.98 : 1); // clearly behind again before it goes back
+    // The higher number is always on top. If they are nearly the same, only once it stays that way for a moment.
+    const over = s.spm >= s.best;
+    v.doubt = over === v.over ? 0 : (v.doubt || 0) + v.dt;
+    if (v.over == null || v.doubt > (Math.abs(s.spm - s.best) > s.best * 0.01 ? 0 : 0.5)) v.over = over;
     const yPb = s.fixed || v.over ? Math.max(s.fixed ? 0 : yBest(), ySpm + 38) : Math.min(yBest(), ySpm - 38);
     v.yPb = glide(v.yPb ?? yPb, yPb, 10);
     g.globalAlpha = clamp((Math.abs(v.yPb - ySpm) - 29) / 7, 0, 1); // out of sight while they pass each other
@@ -206,9 +209,9 @@ function draw(s, v, glide) {
     g.globalAlpha = 1;
   }
   // Accuracy leaves room for the widest digits, so that it doesn't move with every number.
-  const number = String(Math.round(v.spm)), size = number.length > 4 ? 42 : 52;
+  const number = String(Math.round(s.spm)), size = number.length > 4 ? 42 : 52;
   text(number, COLUMN, ySpm, size * (1 + 0.06 * v.pop), effects ? glint(color, v.clock) : color);
-  if (v.accuracy != null) text(v.accuracy.toFixed(1) + '%', COLUMN + digits(size) * number.length + 11, ySpm + size * 0.13, 27, CYAN);
+  if (v.accuracy != null) text((s.accuracy ?? v.accuracy).toFixed(1) + '%', COLUMN + digits(size) * number.length + 11, ySpm + size * 0.13, 27, CYAN);
 }
 
 let before = performance.now();
@@ -239,12 +242,12 @@ function frame(now) {
     v.pace = glide(v.pace, v.time < second ? 1 + Math.min(2, second - v.time) : v.time < second + 1 ? 1 : 0, 8);
     if (running) v.time += dt * v.pace;
     v.span = Math.max(v.time, glide(v.span, span(), 5));
-    // Smoothed twice, so that a new number doesn't even change the direction all at once.
-    v.nearSpm = glide(v.nearSpm, s.spm, 9);
-    v.spm = glide(v.spm, v.nearSpm, 9);
+    // The line is smoothed twice, so that a new number doesn't even change the direction all at once. The numbers aren't.
+    v.nearSpm = glide(v.nearSpm, s.spm, 20);
+    v.spm = glide(v.spm, v.nearSpm, 20);
     if (s.accuracy != null) {
-      v.nearAccuracy = glide(v.nearAccuracy ?? s.accuracy, s.accuracy, 9);
-      v.accuracy = glide(v.accuracy ?? s.accuracy, v.nearAccuracy, 9);
+      v.nearAccuracy = glide(v.nearAccuracy ?? s.accuracy, s.accuracy, 20);
+      v.accuracy = glide(v.accuracy ?? s.accuracy, v.nearAccuracy, 20);
     } else if (!s.points.some(p => p[2] != null)) v.accuracy = v.nearAccuracy = null; // turned off
     if (running) {
       const before = v.state;
@@ -258,6 +261,7 @@ function frame(now) {
     // The line is the way its end has gone.
     const newest = v.trail[v.trail.length - 1];
     if (running && (!newest || v.time - newest[0] >= Math.max(0.2, v.time / 300))) v.trail.push([v.time, v.spm, v.accuracy, v.ahead, v.record]);
+    v.dt = dt;
     draw(s, v, glide);
   }
   requestAnimationFrame(frame);
@@ -270,7 +274,7 @@ async function listen() {
     page ??= answer.headers.get('X-Page');
     if (page !== answer.headers.get('X-Page')) { location.reload(); return; } // the app was updated
     if (next) [state, heardAt] = [next, performance.now()]; else heardAt = -1e9;
-    setTimeout(listen, 100);
+    setTimeout(listen, 30);
   } catch { setTimeout(listen, 1000); } // the app isn't open: keep trying
 }
 
