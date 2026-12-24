@@ -198,6 +198,67 @@ public class RunMonitorTests
         Assert.Equal(40, _monitor.RunSeconds);
     }
 
+    // As read from a recording. The game started the new run at 6.43, and for a moment shows an absurd average.
+    static readonly (double At, Reading Reading)[] Restart =
+    {
+        (5.93, new(2515, 858, 25, 35, 71.4, 1.7, 0.591, 10)), (6.13, new(2515, 858, 25, 35, 71.4, 1.7, 0.591, 10)), (6.33, new(2515, 858, 25, 35, 71.4, 1.7, 0.591, 10)),
+        (6.43, new(2515, null, 25, null)), (6.6, new(2515, 80053, 25, null)), (6.75, new(2515, 80053, 25, null)), (6.9, new(2515, 80053, 25, null)), (6.95, new(2516, null, null, null)), (7.2, new(2516, null, null, null)),
+        (7.4, new(2516, null, null, null)), (7.6, new(2516, 519, null, 1, 100, 0.9, 1.157, 0)), (7.8, new(2516, 519, null, 1, 100, 0.9, 1.157, 0)), (8.0, new(2517, 403, 2, 1, 100, 0.7, 1.487, 0)),
+    };
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ARestartInTheMiddleOfARunIsNotHeardAsAGreatPace(bool loop)
+    {
+        var great = new[] { new Trigger { Metric = Metric.Spm, Above = true, Value = 2000, After = 0, Loop = loop } };
+        for (int i = 0; i < 24; i++) _monitor.Feed(new Reading(2509 + i / 4, 850, i, i + 1, 90, 1.6, 0.6, 0), i * 0.25, great);
+        foreach (var (at, reading) in Restart)
+        {
+            Assert.Empty(_monitor.Feed(reading, at, great));
+            Assert.Empty(_monitor.Looping);
+        }
+    }
+
+    [Fact]
+    public void ARestartInTheMiddleOfARunCountsFromWhenTheGameStartedIt()
+    {
+        for (int i = 0; i < 24; i++) _monitor.Feed(new Reading(2509 + i / 4, 850, i, i + 1, 90, 1.6, 0.6, 0), i * 0.25, Below900);
+        int runs = _monitor.Runs;
+        foreach (var (at, reading) in Restart)
+        {
+            _monitor.Feed(reading, at, Below900);
+            Assert.Equal(runs + (at < 7.6 ? 0 : 1), _monitor.Runs);
+        }
+        Assert.Equal(6.443, _monitor.RunStartedAt, 0.001);
+        Assert.Equal(2, _monitor.RunSeconds);
+    }
+
+    [Theory]
+    [InlineData(1, 1.219, 13.481, true)]  // the first shot was a kill, so the game says how long the run has been going on
+    [InlineData(2, 1.219, 14.7, false)]   // that may be of either kill
+    [InlineData(1, null, 14.7, false)]
+    [InlineData(1, 7.219, 14.7, false)]   // misread, as KPS says something else
+    public void ARestartAfterAnotherOneCountsFromTheLast(int shots, double? ttk, double startedAt, bool seen)
+    {
+        for (int i = 0; i < 24; i++, _now += 0.25) _monitor.Feed(new Reading(2490 + i / 4, 850, i, i + 5, 90, 1.6, 0.6, 0), _now, Below900);
+        // The dashes began long before the run did.
+        foreach (var (at, session) in new[] { (11.9, 2499), (12.4, 2499), (13.1, 2500), (14.0, 2501) }) _monitor.Feed(new Reading(session, null, null, null), at, Below900);
+        for (double at = 14.7; at < 15; at += 0.125) _monitor.Feed(new Reading(2501, 492, null, shots, 100, 0.8, ttk, 0), at, Below900);
+        Assert.Equal(startedAt, _monitor.RunStartedAt, 0.001);
+        Assert.Equal(seen, _monitor.StartSeen);
+    }
+    [Fact]
+    public void UnreadNumbersAloneAreNoRestart()
+    {
+        Play(0, 20, 950);
+        int runs = _monitor.Runs;
+        for (int i = 0; i < 4; i++, _now += 0.25) _monitor.Feed(new Reading(_session, 950, 20, null), _now, Below900);
+        _session++;
+        Play(22, 40, 950);
+        Assert.Equal((runs, 40), (_monitor.Runs, _monitor.RunSeconds));
+    }
+
     [Fact]
     public void SilentWhileTimerIsFrozen()
     {
@@ -264,7 +325,7 @@ public class TriggerTests
         monitor ??= new RunMonitor();
         var heard = new List<string>();
         for (double t = from; t < until; t += monitor.Unsure ? 0.02 : 0.125)
-            if (monitor.Feed(new Reading(100 + (int)t, 800, (int)(t - from), (int)((t - from) * 9), 90, 1, 1, misses(t)), t, new[] { trigger }).Count > 0)
+            if (monitor.Feed(new Reading(100 + (int)t, 800, (int)(t - from), (int)((t - from) * 9), 90, 1, 0.1, misses(t)), t, new[] { trigger }).Count > 0)
                 heard.Add((Math.Floor((t - from) * 2) / 2).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture));
         return string.Join(" ", heard);
     }

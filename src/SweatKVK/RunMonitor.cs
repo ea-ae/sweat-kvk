@@ -16,6 +16,9 @@ public class RunMonitor
     double _lastAt, _pendingTimerAt, _advancedAt, _restartAt;
     int? _shots, _kills, _runStart, _restartTimer, _lastMisses;
     int _misses; // of this run, seen in two readings
+    int _dashes; // readings in a row in which the panel had none of what a run starts without
+    bool _speeds; // the panel shows KPS or TTK at all
+    (double At, int Timer)? _cleared; // when those began, if the run was going on until then
     readonly Dictionary<Trigger, double> _holdsSince = new();
     readonly Dictionary<Trigger, double> _firedAt = new();
     readonly HashSet<Trigger> _looping = new(), _doubted = new();
@@ -41,6 +44,9 @@ public class RunMonitor
     /// <summary>When the current run started, on the clock given to <see cref="Feed"/>.</summary>
     public double RunStartedAt { get; private set; }
 
+    /// <summary>That is the moment the game started it, and not only when its first shots were seen.</summary>
+    public bool StartSeen { get; private set; }
+
     /// <summary>When the panel's timer last went on. It stands still while a run is paused or over.</summary>
     public double AdvancedAt => _advancedAt;
 
@@ -50,8 +56,19 @@ public class RunMonitor
     {
         var fired = new List<Trigger>();
         Interrupted = Unsure = false;
+        bool ran = now - _advancedAt < FrozenAfter;
         if (!AcceptTimer(reading, now)) return fired;
+        // When a run is restarted, the panel has dashes for shots, KPS and TTK until the first shot, for a moment next to an SPM such
+        // as 80,053. Shots alone are often just not readable.
+        _speeds |= reading.Kps != null || reading.Ttk != null;
+        if (reading.Shots == null && _shots != null && _speeds && (_dashes >= 2 || reading.Kps == null && reading.Ttk == null))
+        {
+            if (++_dashes == 1) _cleared = ran ? (now, reading.SessionSeconds) : null;
+            if (_dashes == 2) Interrupt();
+            return fired;
+        }
         DetectRestart(reading, now);
+        _dashes = 0;
 
         if (now - _advancedAt >= FrozenAfter || _restartTimer != null)
         {
@@ -162,7 +179,14 @@ public class RunMonitor
         }
         else if (shots < _shots && !(_kills > 0 && reading.Kills >= _kills))
         {
-            // Both counters agree on a drop. Wait for a second reading to rule out a misread.
+            // Both counters agree on a drop. Wait for a second reading to rule out a misread, unless they were cleared before.
+            if (_dashes >= 2)
+            {
+                bool guess = _cleared != null && SoFar(reading) == null;
+                StartRun(guess ? _cleared!.Value.Timer : reading.SessionSeconds, reading, guess ? _cleared!.Value.At : now);
+                StartSeen |= guess;
+                return;
+            }
             if (_restartTimer == null)
             {
                 (_restartTimer, _restartAt) = (reading.SessionSeconds, now);
@@ -179,11 +203,18 @@ public class RunMonitor
         _kills = reading.Kills ?? _kills;
     }
 
+    /// <summary>
+    /// How long a run has been going on when its first shot is seen, if that was a kill: the time to kill counts from the start.
+    /// KPS has to agree, as a misread one would move the start far away.
+    /// </summary>
+    static double? SoFar(Reading reading) => reading is { Shots: 1, Ttk: > 0 and < 10 and var ttk, Kps: { } kps } && Math.Abs(1 / ttk - kps) < 0.1 ? ttk : null;
+
     void StartRun(int sessionSeconds, Reading reading, double at)
     {
         Runs++;
-        RunStartedAt = at;
-        _runStart = sessionSeconds;
+        double soFar = SoFar(reading) ?? 0;
+        (RunStartedAt, StartSeen) = (at - soFar, soFar > 0);
+        _runStart = sessionSeconds - (int)soFar;
         _restartTimer = null;
         _shots = reading.Shots;
         _kills = reading.Kills;

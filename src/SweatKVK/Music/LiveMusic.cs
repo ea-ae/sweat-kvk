@@ -11,7 +11,7 @@ public sealed class LiveMusic : IDisposable
     const double FadeIn = 1.2;                    // seconds. The panel shows a new run late, so the music never starts exactly with it
     const double Heard = 0.12;                    // seconds until what is mixed now is heard
     const double BetweenReadings = 0.15;
-    const double Noticed = 0.75;                  // the panel shows a new run so long after the game counts its start
+    const double Noticed = 0.75;                  // the first shots of a new run are on the panel so long after the game counts its start
     const double PausedAfter = 1.6, LostAfter = 3; // seconds without a tick of the panel's timer: when it was read, and when it wasn't
     const double MostSpm = 3;                     // times the best: more than that was misread
     const double Worth = 10;                      // by how much the wanted intensity has to change for the log
@@ -99,7 +99,7 @@ public sealed class LiveMusic : IDisposable
             if (monitor.Runs != _runs && monitor.RunSeconds != null)
             {
                 _runs = monitor.Runs;
-                (_paused, _resumed, _over, _started, _spm) = (false, false, false, monitor.RunStartedAt - Noticed, 0);
+                (_paused, _resumed, _over, _started, _spm) = (false, false, false, monitor.RunStartedAt - (monitor.StartSeen ? 0 : Noticed), 0);
                 _used = _scenario;
                 _run.Started(sound, _scenario.Scale, _scenario.Length, _started + offset);
                 _log(FormattableString.Invariant($"Run started {now - _started:0.00} s ago: {_scenario.Name}, best {_scenario.Best:0}, usually {_scenario.Scale?.Gap:0.0} % less, {_scenario.Length:0} s"));
