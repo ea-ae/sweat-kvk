@@ -122,6 +122,140 @@ public class OverlayTests
         Assert.Equal(new[] { 20, 21 }, Seconds(Read(overlay)));
     }
 
+    /// <summary>Feeds a part of a run with two kills a second that began at a time of the panel's timer.</summary>
+    void Part(Overlay overlay, int began, double from, double to, double every, Func<Reading, int, Reading>? change = null)
+    {
+        int count = 0;
+        for (double t = from; t < to; t += every, _now += every)
+        {
+            var reading = new Reading(began + (int)t, 900, (int)(t * 2), (int)(t * 2), 90, 2, 0.5);
+            if (change != null) reading = change(reading, count++);
+            _monitor.Feed(reading, _now, Array.Empty<Trigger>());
+            overlay.Feed(_monitor, reading, _now);
+        }
+    }
+
+    void Gone(double seconds)
+    {
+        _monitor.Interrupt();
+        _now += seconds;
+    }
+
+    static void EndsAt(int second, Overlay overlay) => Assert.InRange(Seconds(Read(overlay))[^1], second - 1, second + 1);
+
+    [Theory]
+    [InlineData(1, 0.12), InlineData(1, 0.52), InlineData(1.6, 0.12), InlineData(1.6, 0.52), InlineData(5, 0.12), InlineData(5, 0.52)]
+    [InlineData(30, 0.12), InlineData(30, 0.52), InlineData(55, 0.12), InlineData(55, 0.52)]
+    public void NeverTakesTheMiddleOfARunForItsStart(double opened, double every)
+    {
+        using var overlay = new Overlay();
+        overlay.Follow("a", 1000, null);
+        Part(overlay, 500, opened, opened + 5, every);
+        EndsAt((int)(opened + 4.9), overlay);
+        Assert.InRange(Seconds(Read(overlay))[0], Math.Max(3, (int)opened - 1), 60);
+    }
+
+    [Theory]
+    [InlineData(0.12), InlineData(0.52)]
+    public void AMisreadFirstNumberNeverPutsARunAtTheWrongTime(double every)
+    {
+        foreach (var misread in new Func<Reading, Reading>[] { r => r with { Shots = null }, r => r with { Kills = null }, r => r with { Ttk = null },
+            r => r with { Shots = 1 }, r => r with { Kills = r.Kills / 10 }, r => r with { Ttk = 5 }, r => r with { SessionSeconds = 53 } })
+        {
+            var test = new OverlayTests();
+            using var overlay = new Overlay();
+            overlay.Follow("a", 1000, null);
+            test.Part(overlay, 500, 30, 36, every, (r, i) => i == 0 ? misread(r) : r);
+            Assert.All(Seconds(Read(overlay)), s => Assert.InRange(s, 29, 36));
+            EndsAt(35, overlay);
+        }
+    }
+
+    [Theory]
+    [InlineData(0.12), InlineData(0.52)]
+    public void ShowsNothingIfThePartOfTheRunIsUnknown(double every)
+    {
+        using var overlay = new Overlay();
+        overlay.Follow("a", 1000, null);
+        Part(overlay, 500, 30, 36, every, (r, _) => r with { Kps = null, Ttk = null }); // turned off in the game
+        Assert.Empty(Seconds(Read(overlay)));
+    }
+
+    [Theory]
+    [InlineData(0.12), InlineData(0.52)]
+    public void ShowsNothingWhilePausedAndThenTheNextRun(double every)
+    {
+        using var overlay = new Overlay();
+        overlay.Follow("a", 1000, null);
+        Part(overlay, 500, 30, 40, every, (_, _) => new Reading(530, 900, 60, 60, 90, 2, 0.5));
+        Assert.Empty(Seconds(Read(overlay)));
+        Part(overlay, 531, 0, 10, every);
+        EndsAt(9, overlay);
+        Assert.InRange(Seconds(Read(overlay))[0], 3, 4);
+    }
+
+    [Theory]
+    [InlineData(0.12), InlineData(0.52)]
+    public void RestartsRightAfterEachOtherStartOver(double every)
+    {
+        using var overlay = new Overlay();
+        overlay.Follow("a", 1000, null);
+        Part(overlay, 500, 0, 12, every);
+        Part(overlay, 512, 0, 5, every);
+        Part(overlay, 517, 0, 1, every); // in its first second
+        Part(overlay, 518, 0, 8, every);
+        EndsAt(7, overlay);
+    }
+
+    [Theory]
+    [InlineData(0.12), InlineData(0.52)]
+    public void KnowsWhichRunItIsAfterThePanelWasGone(double every)
+    {
+        using var overlay = new Overlay();
+        overlay.Follow("a", 1000, null);
+        Part(overlay, 500, 0, 12, every);
+        Gone(6);
+        Part(overlay, 494, 18, 24, every); // the timer stood still
+        Assert.All(Seconds(Read(overlay)).Skip(12), s => Assert.InRange(s, 17, 24));
+        EndsAt(23, overlay);
+        Gone(20);
+        Part(overlay, 530, 8, 14, every); // another run by now
+        Assert.All(Seconds(Read(overlay)), s => Assert.InRange(s, 3, 14));
+        EndsAt(13, overlay);
+        overlay.Follow("never played", null, null);
+        Assert.Equal("null", overlay.State);
+    }
+
+    // The SPM of the game is absurd for about half a second around a restart, while the other numbers may still be of the old run.
+    [Theory]
+    [InlineData(0.12, true), InlineData(0.12, false), InlineData(0.52, true), InlineData(0.52, false)]
+    public void ARunNeverJumpsToAnAbsurdSpm(double every, bool shots)
+    {
+        using var overlay = new Overlay();
+        overlay.Follow("a", 1000, null);
+        Part(overlay, 500, 0, 12, every);
+        Part(overlay, 500, 12, 13, every, (r, i) => r with { Spm = 7000 - i * 50, Shots = shots ? r.Shots : null });
+        Assert.All(Read(overlay).GetProperty("points").EnumerateArray(), p => Assert.Equal(900, p[1].GetInt32()));
+    }
+
+    [Fact]
+    public void ShowsTheNewestNumberWhenTheClockOfTheRunGoesBack()
+    {
+        using var overlay = new Overlay();
+        overlay.Follow("a", 1000, null);
+        var corrected = new RunMonitor(); // it takes the run to have begun two seconds later
+        for (double t = 0; t < 13; t += 0.125)
+        {
+            var reading = new Reading(500 + (int)t, t < 12 ? 900 : 950, (int)(t * 2), (int)(t * 2), 90);
+            _monitor.Feed(reading, t, Array.Empty<Trigger>());
+            if (t >= 2) corrected.Feed(reading with { Shots = reading.Shots - 4 }, t, Array.Empty<Trigger>());
+            overlay.Feed(t < 12 ? _monitor : corrected, reading, t);
+        }
+        Assert.Equal((12, 10), (_monitor.RunSeconds, corrected.RunSeconds));
+        Assert.Equal(950, Read(overlay).GetProperty("spm").GetInt32());
+        Assert.Equal(Enumerable.Range(3, 9), Seconds(Read(overlay)));
+    }
+
     [Fact]
     public void UnreadableShotsNeverHideTheRun()
     {

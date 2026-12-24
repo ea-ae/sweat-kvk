@@ -181,8 +181,11 @@ sealed class SettingsDialog : SectionDialog
         var style = Choice("Style", new[] { "Lines", "Panel", "Keys" }, l => (int)l.Style, (l, i) => l.Style = (OverlayStyle)i);
         var numbers = Choice("Numbers", new[] { "At the lines", "Fixed" }, l => l.FixedNumbers ? 1 : 0, (l, i) => l.FixedNumbers = i == 1);
         parts.Add(() => numbers.Enabled = shown.Style == OverlayStyle.Lines); // the others have their own place for them
+        var scale = Choice("Scale", new[] { "Automatic", "Fixed" }, l => l.FixedScale ? 1 : 0, (l, i) => l.FixedScale = i == 1);
+        Tips.SetToolTip(scale, "Fixed: the PB stays in place and the graph never rescales");
         Section("Look", "",
             Row("Style", style, Name("Numbers"), numbers),
+            Row("Scale", scale),
             Row("Show", Switch("PB pace", "The SPM of your best run", l => l.Pace, (l, v) => l.Pace = v, dressed),
                 Switch("Accuracy", "Line and number", l => l.Accuracy, (l, v) => l.Accuracy = v, dressed)),
             Row("PB effects", Switch("Lead", "Fills the gap to your best run", l => l.Lead, (l, v) => l.Lead = v, dressed),

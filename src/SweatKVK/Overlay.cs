@@ -17,15 +17,23 @@ public sealed class Overlay : IDisposable
 
     readonly HttpListener _listener = new();
     readonly SortedList<int, (int Spm, double? Accuracy)> _points = new(); // by second of the run
-    int? _odd;     // an SPM far from the one before, which only counts if the next one is like it
+    (int Spm, double Since)? _odd; // an SPM far from the one before, which only counts if it stays
     int? _shots;   // of the last reading that counted
     int _dashes;   // how many readings in a row had only dashes
     bool _detailed; // the panel shows KPS or TTK, which not everyone has turned on
     double? _length; // of a run of this scenario, in seconds
-    int? _joined, _guess; // on the panel's timer, when a run started that was going on already
+    bool _startSeen;            // of the current run, so the monitor counts it from its real start
+    bool _away;                 // nothing was read for a while, so another run may be going on
+    double? _fedAt;
+    int? _timer;
+    int? _mostShots;            // read since then without a gap
+    int _unread;                // how many readings before those had no shots
+    double? _start;             // of the run on the panel's timer, by its numbers
+    (int Kills, double Start)? _guess;
     bool _finished; // the result is known
     bool _between; // the game has reset its numbers, but the next run isn't certain yet
     int _run;
+    int _graph;    // goes up when the page has to start its graph over
     string? _scenario;
     // Of before the run, so that a new best is still seen to be above the old one.
     double? _best;
@@ -69,7 +77,7 @@ public sealed class Overlay : IDisposable
     /// <summary>Applies how the overlays look.</summary>
     public void Dress(IEnumerable<OverlayLook> looks) => _looks = looks.ToDictionary(l => l.Id, l => (JsonSerializer.Serialize(new
     {
-        style = l.Style.ToString().ToLowerInvariant(), pace = l.Pace, accuracy = l.Accuracy, @fixed = l.FixedNumbers,
+        style = l.Style.ToString().ToLowerInvariant(), pace = l.Pace, accuracy = l.Accuracy, @fixed = l.FixedNumbers, still = l.FixedScale,
         lead = l.Lead, glint = l.Glint, shine = l.Shine, sparks = l.Sparks, pulse = l.Pulse,
     }), l.ObsOn, l.ScreenFade ?? 0));
 
@@ -87,12 +95,24 @@ public sealed class Overlay : IDisposable
     /// <summary>Call after the monitor got the reading.</summary>
     public void Feed(RunMonitor monitor, Reading reading, double now)
     {
+        // The monitor takes a run for a new one when it sees it for the first time, or again after a while with fewer shots.
+        // But it began right then only if what was before it has been seen too.
+        double passed = now - _fedAt ?? double.MaxValue;
+        if (passed >= StoppedAfter) (_mostShots, _unread, _away) = (null, 0, _detailed);
+        if (reading.SessionSeconds < _timer || reading.SessionSeconds > _timer + passed + 2) (_start, _guess) = (null, null); // misread, or another session
+        (_fedAt, _timer) = (now, reading.SessionSeconds);
         if (monitor.Runs != _run)
         {
             _run = monitor.Runs;
+            _startSeen = _mostShots > (reading.Shots ?? 0) || _mostShots == null && _unread >= 2 || reading.SessionSeconds <= KnownAfter
+                || reading is { Shots: 0, Kills: 0 or null };
+            if (_startSeen) _away = false;
+            _mostShots = null;
             Clear();
             Show();
         }
+        if (reading.Shots == null && _mostShots == null) _unread++;
+        else if (!(reading.Shots <= _mostShots)) _mostShots = reading.Shots ?? _mostShots;
         // What is there stays after the run, until the next one starts.
         if (now - monitor.AdvancedAt >= StoppedAfter) return;
 
@@ -107,41 +127,66 @@ public sealed class Overlay : IDisposable
             _between = reset;
             Show();
         }
-        if (dashes || _between || _finished || reading.Shots < _shots || (monitor.RunSeconds ?? Joined(reading)) is not (>= KnownAfter and var second) || reading.Spm is not { } read) return;
+        if (dashes || _between || _finished || reading.Shots < _shots || SecondsInto(monitor, reading) is not (>= KnownAfter and var second) || reading.Spm is not { } read) return;
 
-        // A number close to the last one shows at once. A misread one is mostly far off, and is not seen twice.
-        bool Near(int? other) => Math.Abs(read - other ?? int.MaxValue) <= Math.Max(read, other ?? 0) * 0.2;
-        if (!Near(_points.Count > 0 ? _points.Values[^1].Spm : null) && !Near(_odd))
+        // A number close to the last one shows at once. A misread one is mostly far off, and is not seen twice. The game's own
+        // numbers are absurd for about half a second around a restart, but SPM is an average, so it can't jump later in a run.
+        double range = Math.Max(0.2, 1.5 / second);
+        bool Near(int? other) => Math.Abs(read - other ?? int.MaxValue) <= Math.Max(read, other ?? 0) * range;
+        if (!Near(_points.Count > 0 ? _points.Values[^1].Spm : null))
         {
-            _odd = read;
-            return;
+            _odd = (read, Near(_odd?.Spm) ? _odd!.Value.Since : now);
+            if (now - _odd.Value.Since < (_points.Count > 0 ? 1.5 : 0.001)) return;
         }
         _odd = null;
         _shots = reading.Shots ?? _shots;
         _readAt = DateTime.Now;
+        // The start of the run may turn out to be a little later than it seemed. The line waits then, instead of going back.
+        int newest = _points.Count > 0 ? _points.Keys[^1] : 0;
+        if (newest - second is > 0 and <= 3) second = newest;
+        else if (newest > second)
+        {
+            while (_points.Count > 0 && _points.Keys[^1] > second) _points.RemoveAt(_points.Count - 1);
+            _graph++;
+        }
         _points[second] = (read, reading.Accuracy ?? (_points.Count > 0 ? _points.Values[^1].Accuracy : null));
         Show();
     }
 
     /// <summary>
-    /// How long a run has been going on whose start wasn't seen, as the app was opened in the middle of it. The time to kill is
-    /// the time so far divided by the kills. KPS and the next reading have to agree with it.
+    /// How long the run has been going on, or null if that isn't certain. The time to kill is the time so far divided by the kills,
+    /// which tells it for a run whose start wasn't seen. KPS has to agree, and so does another reading with more kills, as a
+    /// misread number stays the same until it changes.
     /// </summary>
-    int? Joined(Reading reading)
+    int? SecondsInto(RunMonitor monitor, Reading reading)
     {
-        if (_joined == null && reading is { Kills: >= 3 and var kills, Ttk: > 0 and var ttk, Kps: { } kps } && Math.Abs(1 / ttk - kps) < 0.1)
+        const double middle = 0.5; // the timer only shows whole seconds
+        if (reading is { Kills: >= 3 and var kills, Ttk: > 0 and var ttk, Kps: { } kps } && Math.Abs(1 / ttk - kps) < 0.07)
         {
-            int start = reading.SessionSeconds - (int)(kills * ttk);
-            if (Math.Abs(start - _guess ?? int.MaxValue) <= 1) _joined = start;
-            _guess = start;
+            double start = reading.SessionSeconds + middle - kills * ttk;
+            if (kills > _guess?.Kills && Math.Abs(start - _guess.Value.Start) < 1.2 && !(Math.Abs(start - _start ?? double.MaxValue) < 2))
+            {
+                // What is there is at the wrong time if it was counted from elsewhere.
+                if (_points.Count > 0 && !(Math.Abs(monitor.RunSeconds + start - reading.SessionSeconds ?? double.MaxValue) < 2 && _startSeen))
+                {
+                    _points.Clear();
+                    _graph++;
+                }
+                _start = start;
+            }
+            if (kills > _guess?.Kills && Math.Abs(start - _start ?? double.MaxValue) < 2) _away = false;
+            if (kills != _guess?.Kills) _guess = (kills, start);
         }
-        return reading.SessionSeconds - _joined;
+        if (_away) return null;
+        int? byNumbers = _start is { } began ? (int)(reading.SessionSeconds + middle - began) : null;
+        return _startSeen && !(Math.Abs(monitor.RunSeconds - byNumbers ?? 0) > 2) ? monitor.RunSeconds : byNumbers;
     }
 
     void Clear()
     {
         _points.Clear();
-        (_odd, _shots, _joined, _guess) = (null, null, null, null);
+        _graph++;
+        (_odd, _shots, _start, _guess) = (null, null, null, null);
         (_dashes, _between, _finished) = (0, false, false);
     }
 
@@ -150,7 +195,7 @@ public sealed class Overlay : IDisposable
         (int Spm, double? Accuracy)? last = _points.Count > 0 && !_between ? _points.Values[^1] : null;
         _state = _best == null && last == null ? "null" : JsonSerializer.Serialize(new
         {
-            run = _run, spm = last?.Spm, accuracy = last?.Accuracy, best = _best, length = _length, finished = _finished,
+            run = _graph, spm = last?.Spm, accuracy = last?.Accuracy, best = _best, length = _length, finished = _finished,
             points = _points.Where(_ => !_between).Select(p => new double?[] { p.Key, p.Value.Spm, p.Value.Accuracy }),
             pace = _pace?.Where(p => p.Second >= KnownAfter - 0.1).Select(p => new[] { Math.Round(p.Second, 2), Math.Round(p.Spm, 1) }),
         });

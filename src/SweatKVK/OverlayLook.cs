@@ -14,6 +14,8 @@ public class OverlayLook
     public bool Accuracy { get; set; } = true;
     /// <summary>The numbers stay where they are, instead of next to the ends of their lines.</summary>
     public bool FixedNumbers { get; set; }
+    /// <summary>The PB stays at one height and nothing rescales during a run, instead of the graph fitting itself to the run.</summary>
+    public bool FixedScale { get; set; }
 
     // Effects while the run is on pace for a new best.
     public bool Lead { get; set; } = true;

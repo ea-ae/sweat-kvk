@@ -13,7 +13,7 @@ const W = 560, H = 230;
 const AREAS = { lines: [12, 392, 40, 196], panel: [48, 512, 104, 208], keys: [12, 540, 108, 202] }; // of the graph: left, right, top, bottom
 const COLUMN = 414; // where the numbers stay once the lines have reached the right
 const FIXED = { accuracy: 62, spm: 100, pb: 138 }; // their heights if they don't move
-const LOOK = { style: 'lines', pace: true, accuracy: true, fixed: false, lead: true, glint: true, shine: false, sparks: false, pulse: false };
+const LOOK = { style: 'lines', pace: true, accuracy: true, fixed: false, still: false, lead: true, glint: true, shine: false, sparks: false, pulse: false };
 const LEAN = 0.25;   // how far the numbers lean, like the keys of the input-overlay presets
 const FIRST = 3;     // SPM means nothing before this second
 const CYAN = '#5fe0f2', GREY = '#cfd2d8', EDGE = '#34353c', WHITE = '#f1f1ec', BACK = 'rgba(38,39,47,0.72)';
@@ -54,6 +54,14 @@ function rangeOf(s) {
   const middle = [...values].sort((a, b) => a - b)[values.length >> 1] || 1;
   return [clamp(Math.min(...values) * 0.95, middle * 0.5, middle * 0.85), clamp(Math.max(...values) * 1.05, middle * 1.1, middle * 1.5)];
 }
+
+/** Heights from 0 to 1 that never change during a run: the PB stays where it is, and the further from it, the closer together. */
+const PB_AT = 0.64;
+function stillHeight(spm, best) {
+  const off = Math.log(Math.max(spm, 1) / best), room = off < 0 ? PB_AT : 1 - PB_AT;
+  return PB_AT + room * off / (Math.abs(off) + room / 6.4); // equally steep on both sides of the PB
+}
+const stillAccuracy = percent => 1 - Math.log(1 + (100 - percent) / 10) / Math.log(11);
 
 /** Text whose middle is at y. */
 function text(value, x, y, size, fill) {
@@ -309,8 +317,9 @@ function draw(s, v, glide) {
 
   // The width is the length of the PB run, or a minute if that isn't known.
   const x = t => LEFT + (RIGHT - LEFT) * clamp((t - FIRST) / (v.span - FIRST), 0, 1);
-  const y = n => BOTTOM - (BOTTOM - TOP) * clamp((n - v.low) / (v.high - v.low), 0, 1);
-  const yAccuracy = n => BOTTOM - (BOTTOM - TOP) * clamp((n - v.lowAccuracy) / (102 - v.lowAccuracy), 0, 1);
+  const still = look.still && s.best; // without a PB there is nothing to keep still
+  const y = n => BOTTOM - (BOTTOM - TOP) * (still ? stillHeight(n, s.best) : clamp((n - v.low) / (v.high - v.low), 0, 1));
+  const yAccuracy = n => BOTTOM - (BOTTOM - TOP) * (still ? stillAccuracy(n) : clamp((n - v.lowAccuracy) / (102 - v.lowAccuracy), 0, 1));
 
   // The PB run is there from start to end, and lights up as far as this run has come.
   if (s.best) {
