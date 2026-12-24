@@ -27,6 +27,7 @@ public class RunMonitor
     double? _ttk; // the last one read
     bool _assumed; // the start of the run wasn't seen
     bool _stood; // the run was paused, so the time since its start is no longer the time it ran
+    bool _unseen; // the panel wasn't read for a while, so this may be another run by now
     readonly Dictionary<Trigger, double> _holdsSince = new();
     readonly Dictionary<Trigger, double> _firedAt = new();
     readonly HashSet<Trigger> _looping = new(), _doubted = new();
@@ -170,12 +171,17 @@ public class RunMonitor
             if (reading.SessionSeconds < _last?.SessionSeconds) StartRun(_pendingTimer.SessionSeconds, reading, _pendingTimerAt);
             _advancedAt = now;
             _starts.Clear();
-            _stood = true;
+            _stood = _unseen = true;
             Interrupt();
         }
         else if (reading.SessionSeconds > _last.SessionSeconds)
         {
             _advancedAt = now;
+        }
+        if (now - _lastAt > MostOff)
+        {
+            _starts.Clear();
+            _unseen = true;
         }
         _pendingTimer = null;
         _last = reading;
@@ -249,7 +255,15 @@ public class RunMonitor
         if (_starts.Count(s => Math.Abs(s - start) <= Close) < Agreeing) return;
 
         double off = Math.Abs(start - RunStartedAt);
-        bool known = _runStart != null;
+        // The panel's timer stands still during a pause like the run does, so in the same run they still agree after one.
+        bool another = _unseen && Math.Abs(ran - RunSeconds ?? 0) > MostOff;
+        bool known = _runStart != null && !another;
+        _unseen = false;
+        if (another)
+        {
+            (_misses, _lastMisses) = (reading.Misses ?? 0, null);
+            Interrupt();
+        }
         if (known && (_stood || StartSeen && off <= Close || !_assumed && off > MostOff)) return;
         if (!known) _stood = false; // pauses before now are left out of the measured time already
         if (!known || off > MostOff)
@@ -269,7 +283,7 @@ public class RunMonitor
         _runStart = sessionSeconds - (int)soFar;
         _restartTimer = null;
         _starts.Clear();
-        (_ttk, _assumed, _stood) = (null, false, false);
+        (_ttk, _assumed, _stood, _unseen) = (null, _unseen, false, false);
         _shots = reading.Shots;
         _kills = reading.Kills;
         (_misses, _lastMisses) = (0, null);

@@ -336,6 +336,30 @@ public class RunMonitorTests
         Assert.InRange(_monitor.RunStartedAt, start - 0.3, start + 0.3);
     }
 
+    [Theory]
+    [InlineData(20, 10)]  // back in a run with fewer shots than the one before
+    [InlineData(8, 25)]   // and with more
+    public void AnotherRunAfterLookingAwayGetsItsOwnTime(double before, double into)
+    {
+        for (; _now < before; _now += 0.2) _monitor.Feed(Panel(_now, 100 + (int)_now), _now, Below900);
+        _now += 40;
+        double start = _now - into;
+        for (double end = _now + 6; _now < end; _now += 0.2) _monitor.Feed(Panel(_now - start, 100 + (int)_now), _now, Below900);
+        Assert.InRange(_monitor.RunStartedAt, start - 0.3, start + 0.3);
+        Assert.InRange(_monitor.RunSeconds!.Value, into + 4.5, into + 7);
+        Assert.True(_monitor.Runs > 1);
+    }
+
+    [Fact]
+    public void ARunPausedWhileLookingAwayIsStillTheSame()
+    {
+        for (; _now < 20; _now += 0.2) _monitor.Feed(Panel(_now, 100 + (int)_now), _now, Below900);
+        _now += 40; // of which the game was paused for all
+        for (; _now < 80; _now += 0.2) _monitor.Feed(Panel(_now - 40, 60 + (int)_now), _now, Below900);
+        Assert.Equal(1, _monitor.Runs);
+        Assert.InRange(_monitor.RunSeconds!.Value, 38, 40);
+    }
+
     [Fact]
     public void APauseDoesNotMoveTheStart()
     {
