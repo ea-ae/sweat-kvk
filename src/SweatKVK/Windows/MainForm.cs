@@ -554,7 +554,7 @@ public class MainForm : Form
             var (spms, pace, result, length) = await Task.Run(() =>
             {
                 var runs = StatsHistory.Runs(folder!, playing);
-                return (runs.Select(r => r.Spm).ToList(), runs.Count > 0 ? RunPace.Read(RunPace.FileFor(runs.MaxBy(r => r.Spm).File)) : null,
+                return (runs.Select(r => r.Spm).ToList(), RunPace.OfBest(runs),
                     runs.Count > 0 ? StatsHistory.Result(runs[^1].File) : null, StatsHistory.RunLength(folder!, playing));
             });
             (_pace, _length) = (pace, length);

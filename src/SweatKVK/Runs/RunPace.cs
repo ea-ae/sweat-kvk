@@ -16,6 +16,30 @@ public static class RunPace
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
     }
 
+    /// <summary>The pace of the best of these runs, oldest first, or null if it isn't known.</summary>
+    public static IReadOnlyList<(double Second, double Spm)>? OfBest(IReadOnlyList<(string File, double Spm)> runs)
+    {
+        if (runs.Count == 0) return null;
+        var best = runs.MaxBy(r => r.Spm);
+        if (Read(FileFor(best.File)) is { } own) return own;
+        return runs.Select(r => FileFor(r.File)).LastOrDefault(File.Exists) is { } other && Read(other) is { } pace ? Countdown(pace, best.Spm) : null;
+    }
+
+    /// <summary>
+    /// The pace of the best run by that of another one, or null if it can't be told. In scenarios against the clock, the score only
+    /// drops at an even rate, so every run has the same SPM at the same second and the best one just ends first.
+    /// </summary>
+    public static IReadOnlyList<(double Second, double Spm)>? Countdown(IReadOnlyList<(double Second, double Spm)> other, double best)
+    {
+        if (other.Count < 10) return null;
+        static double Score((double Second, double Spm) at) => at.Spm * at.Second / 60;
+        var (first, last) = (other[0], other[^1]);
+        double rate = (Score(first) - Score(last)) / (last.Second - first.Second);
+        if (!(rate > 0) || other.Any(p => Math.Abs(Score(first) - rate * (p.Second - first.Second) - Score(p)) > rate)) return null;
+        var pace = other.TakeWhile(p => p.Spm >= best).ToList();
+        return pace.Count >= 10 ? pace : null;
+    }
+
     // A protocol buffer. Field 2 repeats: a time (1) with one of several values, of which 7 is the score gained since the last one.
     public static IReadOnlyList<(double Second, double Spm)>? Parse(byte[] file)
     {
