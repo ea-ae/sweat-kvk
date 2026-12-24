@@ -47,7 +47,7 @@ public class RunMonitor
     public bool Restarting => _restartTimer != null;
 
     /// <summary>The numbers of the run are gone from the panel, and the next one isn't certain yet.</summary>
-    public bool Cleared => _dashes >= 2 && !Waiting;
+    public bool Cleared { get; private set; }
 
     /// <summary>The SPM of the last reading, or null if that can't be right or wasn't readable. 0 while waiting for the first shot.</summary>
     public int? Spm { get; private set; }
@@ -62,7 +62,9 @@ public class RunMonitor
     public bool Missed { get; private set; }
 
     /// <summary>The best SPM in this scenario, if known, which tells how fast SPM can change.</summary>
-    public double? Best { get; set; }    /// <summary>Time into the current run, or null while that isn't known, as its start wasn't seen.</summary>
+    public double? Best { get; set; }
+
+    /// <summary>Time into the current run, or null while that isn't known, as its start wasn't seen.</summary>
     public int? RunSeconds => _last?.SessionSeconds - _runStart;
 
     /// <summary>
@@ -104,13 +106,15 @@ public class RunMonitor
             if (_dashes == 1 || still) _cleared = null;
             _still |= still;
             if (now - _advancedAt < FrozenAfter) _cleared ??= (now, reading.SessionSeconds);
-            if (_dashes == 2) Interrupted = true;
+            if (_dashes == 2) Interrupted = Cleared = true;
             if (blank && _dashes >= 2 && (!Waiting || _still) && _cleared is { } cleared && reading.SessionSeconds > cleared.Timer) Wait(cleared.At, cleared.Timer);
             if (Waiting && now - _advancedAt < FrozenAfter) (Going, Spm, _spm, _spmAt) = (true, 0, 0, now);
             return;
         }
+        bool same = reading.Shots >= _shots && (Placed || (reading.Shots, reading.Kills) == (_shots, _kills));
         DetectRestart(reading, now);
         _dashes = 0;
+        if (same) Cleared = false; // the panel was only covered
 
         if (now - _advancedAt >= FrozenAfter || _restartTimer != null)
         {
@@ -123,6 +127,7 @@ public class RunMonitor
         MeasureStart(reading, now);
         Missed = CountMisses(reading);
         (Going, Spm, Accuracy) = (true, Likely(reading.Spm, now), reading.Accuracy);
+        if (Placed) Cleared = false;
     }
 
     /// <summary>
@@ -142,7 +147,9 @@ public class RunMonitor
         }
         (_odd, _spm, _spmAt) = (null, spm, now);
         return spm;
-    }    /// <returns>Whether there is a new miss, which two readings in a row agree on.</returns>
+    }
+
+    /// <returns>Whether there is a new miss, which two readings in a row agree on.</returns>
     bool CountMisses(Reading reading)
     {
         if (reading.Misses is not { } misses) return false;
@@ -243,7 +250,7 @@ public class RunMonitor
         bool sure = _shots != null || _still || Waiting || timer <= FreshRunShots;
         Runs++;
         (RunStartedAt, StartSeen, _runStart, _placed) = (at, sure, timer, sure);
-        (Waiting, _waited, _assumed, _still) = (true, true, true, false); // restarting again looks the same, so it is a guess until measured
+        (Waiting, _waited, _assumed, _still, Cleared) = (true, true, true, false, false); // restarting again looks the same, so it is a guess until measured
         (_ttk, _restartTimer, _joined, _stood, _unseen) = (null, null, false, false, false);
         (Misses, _lastMisses) = (0, null);
         _starts.Clear();
@@ -331,7 +338,7 @@ public class RunMonitor
         _runStart = sessionSeconds - (int)soFar;
         _restartTimer = null;
         _starts.Clear();
-        (_placed, _waited, Waiting) = (_followed, false, false);
+        (_placed, _waited, Waiting, Cleared) = (_followed, false, false, false);
         (_ttk, _assumed, _joined, _stood, _unseen) = (null, _unseen, false, false, false);
         _shots = reading.Shots;
         _kills = reading.Kills;

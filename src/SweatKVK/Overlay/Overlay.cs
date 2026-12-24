@@ -96,7 +96,9 @@ public sealed class Overlay : IDisposable
         // What is there stays after the run, until the next one starts.
         if (_between || _finished || !run.Going || !run.Placed || run.RunSeconds is not (>= KnownAfter and var second) || run.Spm is not { } spm) return;
         Add(second, spm, run.Accuracy);
-    }    void Add(int second, int spm, double? accuracy)
+    }
+
+    void Add(int second, int spm, double? accuracy)
     {
         _readAt = DateTime.Now;
         // The start of the run may turn out to be a little later than it seemed. The line waits then, instead of going back.
@@ -110,7 +112,6 @@ public sealed class Overlay : IDisposable
         _points[second] = (spm, accuracy ?? (_points.Count > 0 ? _points.Values[^1].Accuracy : null));
         Show();
     }
-
 
     void Clear()
     {

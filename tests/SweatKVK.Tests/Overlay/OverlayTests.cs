@@ -223,6 +223,27 @@ public class OverlayTests
         Assert.Equal("null", overlay.State);
     }
 
+    // Seen in the recording: looking away between the end of a run and the next one brought the old graph back for a moment.
+    [Theory]
+    [InlineData(0.12), InlineData(0.52)]
+    public void LookingAwayAfterARunDoesNotBringItsGraphBack(double every)
+    {
+        using var overlay = new Overlay();
+        overlay.Follow("a", 1000, null);
+        Part(overlay, 500, 0, 12, every);
+        Part(overlay, 512, 0, 1.6, every, (_, _) => new Reading(511, null, null, null)); // the timer stands still
+        Assert.Empty(Seconds(Read(overlay)));
+        Gone(6);
+        Part(overlay, 516, 4, 5, every, (r, _) =>
+        {
+            Assert.Empty(Seconds(Read(overlay)));
+            return r with { Shots = null, Kps = null, Ttk = null };
+        });
+        Part(overlay, 516, 5, 16, every);
+        EndsAt(15, overlay);
+        Assert.All(Seconds(Read(overlay)), s => Assert.InRange(s, 5, 16));
+    }
+
     // As recorded: until the first shot there is only the timer, for a moment next to the old kills and an absurd SPM.
     [Theory]
     [InlineData(0.12, 10, true), InlineData(0.52, 10, true), InlineData(0.12, 10, false), InlineData(0.52, 10, false), InlineData(0.12, 30, false), InlineData(0.52, 30, false)]
