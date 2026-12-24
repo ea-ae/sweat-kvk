@@ -13,12 +13,12 @@ public class OverlayTests
     int _session = 100;
 
     /// <summary>Plays a run from its start, with eight readings a second.</summary>
-    void Play(Overlay overlay, int seconds, Func<double, int?> spm, double? best = 1000, double? accuracy = 90)
+    void Play(Overlay overlay, int seconds, Func<double, int?> spm, double? best = 1000, double? accuracy = 90, double? kps = null)
     {
         overlay.Follow("a", best, null);
         for (int i = 0; i < seconds * 8; i++, _now += 0.125)
         {
-            var reading = new Reading(_session + i / 8, spm(i / 8.0), i / 8, i / 4, accuracy);
+            var reading = new Reading(_session + i / 8, spm(i / 8.0), i / 8, i / 4, accuracy, kps);
             _monitor.Feed(reading, _now, Array.Empty<Trigger>());
             overlay.Feed(_monitor, reading, _now);
         }
@@ -84,7 +84,7 @@ public class OverlayTests
     public void ARestartNeverShowsTheAbsurdSpmOfTheGame()
     {
         using var overlay = new Overlay();
-        Play(overlay, 13, _ => 900);
+        Play(overlay, 13, _ => 900, kps: 1.8);
         void Next(int second, int? spm, int? kills, int? shots, int times)
         {
             for (int i = 0; i < times; i++, _now += 0.125)
@@ -100,10 +100,26 @@ public class OverlayTests
         Next(1, 0, 0, null, 5);
         Next(1, 519, 1, 1, 3);
         Next(2, 838, 3, 3, 8);
-        Next(3, 955, 5, 5, 8);
         Assert.Empty(Seconds(Read(overlay)));
+        Next(3, 955, 5, 5, 8); // the run counts from the first dashes
+        Assert.Equal(955, Read(overlay).GetProperty("spm").GetInt32());
         Next(4, 1037, 6, 6, 8);
         Assert.Equal(1037, Read(overlay).GetProperty("spm").GetInt32());
+    }
+
+    [Fact]
+    public void ShowsARunThatWasGoingOnBeforeTheAppWasOpened()
+    {
+        using var overlay = new Overlay();
+        overlay.Follow("a", 1000, null);
+        for (int i = 0; i < 16; i++, _now += 0.125)
+        {
+            var reading = new Reading(500 + i / 8, 900, 40 + i / 4, 45 + i / 4, 90, 2, 0.5); // 20 seconds into it
+            _monitor.Feed(reading, _now, Array.Empty<Trigger>());
+            overlay.Feed(_monitor, reading, _now);
+        }
+        Assert.Null(_monitor.RunSeconds);
+        Assert.Equal(new[] { 20, 21 }, Seconds(Read(overlay)));
     }
 
     [Fact]
@@ -183,6 +199,21 @@ public class OverlayTests
         }
         finally { File.Delete(file); }
         Assert.Null(StatsHistory.Result(file));
+    }
+
+    [Fact]
+    public void KeepsTheRunOnAPanelWithoutKpsAndTtk()
+    {
+        using var overlay = new Overlay();
+        Play(overlay, 10, _ => 900); // has neither
+        var before = Seconds(Read(overlay));
+        for (int i = 0; i < 4; i++, _now += 0.125)
+        {
+            var reading = new Reading(_session, 900, 9, null, 90); // the shots can't be read for a moment
+            _monitor.Feed(reading, _now, Array.Empty<Trigger>());
+            overlay.Feed(_monitor, reading, _now);
+        }
+        Assert.Equal(before, Seconds(Read(overlay)).Take(before.Length));
     }
 
     [Theory]

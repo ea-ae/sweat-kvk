@@ -20,7 +20,9 @@ public sealed class Overlay : IDisposable
     int? _odd;     // an SPM far from the one before, which only counts if the next one is like it
     int? _shots;   // of the last reading that counted
     int _dashes;   // how many readings in a row had only dashes
+    bool _detailed; // the panel shows KPS or TTK, which not everyone has turned on
     double? _length; // of a run of this scenario, in seconds
+    int? _joined, _guess; // on the panel's timer, when a run started that was going on already
     bool _finished; // the result is known
     bool _between; // the game has reset its numbers, but the next run isn't certain yet
     int _run;
@@ -96,7 +98,8 @@ public sealed class Overlay : IDisposable
 
         // At a restart the game shows dashes for shots, KPS and TTK, first next to an SPM such as 80,053, and the monitor only
         // knows of the new run once it had a shot. Until then the old run is hidden. Shots alone are often just not readable.
-        bool dashes = reading is { Shots: null, Kps: null, Ttk: null };
+        _detailed |= reading.Kps != null || reading.Ttk != null;
+        bool dashes = _detailed && reading is { Shots: null, Kps: null, Ttk: null };
         _dashes = dashes ? _dashes + 1 : 0;
         bool reset = _dashes >= 2 || _between && !(reading.Shots >= _shots);
         if (reset != _between)
@@ -104,7 +107,7 @@ public sealed class Overlay : IDisposable
             _between = reset;
             Show();
         }
-        if (dashes || _between || _finished || reading.Shots < _shots || !(monitor.RunSeconds >= KnownAfter) || reading.Spm is not { } read) return;
+        if (dashes || _between || _finished || reading.Shots < _shots || (monitor.RunSeconds ?? Joined(reading)) is not (>= KnownAfter and var second) || reading.Spm is not { } read) return;
 
         // A number close to the last one shows at once. A misread one is mostly far off, and is not seen twice.
         bool Near(int? other) => Math.Abs(read - other ?? int.MaxValue) <= Math.Max(read, other ?? 0) * 0.2;
@@ -116,14 +119,30 @@ public sealed class Overlay : IDisposable
         _odd = null;
         _shots = reading.Shots ?? _shots;
         _readAt = DateTime.Now;
-        _points[monitor.RunSeconds.Value] = (read, reading.Accuracy ?? (_points.Count > 0 ? _points.Values[^1].Accuracy : null));
+        _points[second] = (read, reading.Accuracy ?? (_points.Count > 0 ? _points.Values[^1].Accuracy : null));
         Show();
+    }
+
+    /// <summary>
+    /// How long a run has been going on whose start wasn't seen, as the app was opened in the middle of it. The time to kill is
+    /// the time so far divided by the kills. KPS and the next reading have to agree with it.
+    /// </summary>
+    int? Joined(Reading reading)
+    {
+        if (_joined == null && reading is { Kills: >= 3 and var kills, Ttk: > 0 and var ttk, Kps: { } kps } && Math.Abs(1 / ttk - kps) < 0.1)
+        {
+            int start = reading.SessionSeconds - (int)(kills * ttk);
+            if (Math.Abs(start - _guess ?? int.MaxValue) <= 1) _joined = start;
+            _guess = start;
+        }
+        return reading.SessionSeconds - _joined;
     }
 
     void Clear()
     {
         _points.Clear();
-        (_odd, _shots, _dashes, _between, _finished) = (null, null, 0, false, false);
+        (_odd, _shots, _joined, _guess) = (null, null, null, null);
+        (_dashes, _between, _finished) = (0, false, false);
     }
 
     void Show()
