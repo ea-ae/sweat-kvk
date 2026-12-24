@@ -21,6 +21,8 @@ public sealed class Follower : IMusic
     int _heard = -1;                         // the last beat, as a node
     int _node, _from, _row, _lastJump;       // the second: the beat where it began or landed last
     double _next, _cutAt, _began;
+    int _direction;                          // whether it got hotter or calmer with the last change, and when that was
+    double _changedAt;
     double? _length;                         // of the run
     double? _due, _pausedAt, _leaveTrack;    // the last: until when it can stay on the track it started on
     EndingOn? _end;                          // the ending that was told
@@ -96,7 +98,7 @@ public sealed class Follower : IMusic
         return best;
     }
 
-    void Begin(int node) => (_node, _from, _silent, _heard, _stay) = (node, _map.BeatOf(node), true, node, null);
+    void Begin(int node) => (_node, _from, _silent, _heard, _stay, _direction) = (node, _map.BeatOf(node), true, node, null, 0);
 
     public void Lasts(double? length) => _length = length;
 
@@ -163,6 +165,7 @@ public sealed class Follower : IMusic
         }
         _ways.Play(beat, _next);
         double from = _song.Beats[beat], length = _map.LengthOf(node);
+        if (_map.Direction(_map.FitOf(_heard), _map.FitOf(node)) is not 0 and var direction) (_direction, _changedAt) = (direction, _next);
         _heard = node;
         _play.Add(new PlayBeat(_next, from, _song.Beats[beat + 1], length, _map.Tracks[_map.TrackOf(node)], land, jump, Heard, _soft));
         _next += length;
@@ -210,7 +213,7 @@ public sealed class Follower : IMusic
             (_leaveTrack, _stay) = (null, null);
             return main;
         }
-        return _ways.Find(_node, _next, new(_map.FitOf(_heard), _from, _cutAt, _lastJump, _row), _wanted, _again ? null : _due, Began, Length); // a restart doesn't wait for the end of the new run
+        return _ways.Find(_node, _next, new(_map.FitOf(_heard), _from, _cutAt, _lastJump, _row, _direction, _changedAt), _wanted, _again ? null : _due, Began, Length); // a restart doesn't wait for the end of the new run
     }
 
     double Length => _length ?? Costs.UsualRun;

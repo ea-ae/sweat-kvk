@@ -24,6 +24,8 @@ sealed class WayFinder
         public Kind Kind;
         public int From, Earlier;           // the beat where it began or landed last, and the stretch before that
         public double FromAt, CutAt, PeakAt;
+        public int Direction;               // of the last change, see SongMap.Direction
+        public double ChangedAt;
         public double Time, Cost, Fade, Total;
     }
 
@@ -79,7 +81,8 @@ sealed class WayFinder
     /// <param name="From">The beat where the song began or landed last.</param>
     /// <param name="CutAt">When the last cut was.</param>
     /// <param name="Jump">The last jump, and how many times in a row it was taken.</param>
-    public record struct Past(int Fit, int From, double CutAt, int Jump, int Row);
+    /// <param name="Direction">Whether it got hotter or calmer with the last change, see <see cref="SongMap.Direction"/>, and when that was.</param>
+    public record struct Past(int Fit, int From, double CutAt, int Jump, int Row, int Direction, double ChangedAt);
 
     /// <summary>The option to take on a node.</summary>
     /// <param name="due">When the end is, or null if that isn't known.</param>
@@ -93,6 +96,7 @@ sealed class WayFinder
         var here = new Way
         {
             Node = node, First = -1, Row = past.Row, Jump = past.Jump, Fit = past.Fit, From = _map.BeatOf(node), Earlier = -1, FromAt = now, CutAt = past.CutAt, PeakAt = _peakAt, Time = now, Fade = 1,
+            Direction = past.Direction, ChangedAt = past.ChangedAt,
         };
         (_wanted, _start, _length) = (wanted, start, length);
         var best = Search(here, past.From, due);
@@ -148,6 +152,11 @@ sealed class WayFinder
                     }
                     else if (target == node && _map.Rises(way.Fit, node)) cost += Costs.Rise;
                     if (memory) cost += length * Repetition(to, place, at);
+                    if (_map.Direction(way.Fit, _map.FitOf(target)) is not 0 and var direction)
+                    {
+                        if (direction == -way.Direction) cost += Costs.TurnBack(at - way.ChangedAt);
+                        (to.Direction, to.ChangedAt) = (direction, at);
+                    }
 
                     (to.Node, to.Fit, to.Time) = (next, _map.FitOf(target), at + length);
                     if (to.First < 0) to.First = o;

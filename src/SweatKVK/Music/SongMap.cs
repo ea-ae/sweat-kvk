@@ -127,6 +127,8 @@ sealed class SongMap
     public Place PlaceOf(int node) => _place[node];
     /// <summary>A number that is the same for all places that fit the same intensities.</summary>
     public int FitOf(int node) => _fit[node];
+    /// <summary>1 if it gets hotter from one fit to the other, -1 if it gets calmer, and 0 if neither.</summary>
+    public int Direction(int from, int to) => _ranges[to].Least.CompareTo(_ranges[from].Least);
     public double LengthOf(int node) => _length[node];
     public double FadeOf(int node) => _fade[node];
     public int Next(int node) => _next[node];

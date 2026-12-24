@@ -781,6 +781,28 @@ public class FollowerTests(ITestOutputHelper output)
 
     // ---- Restart, pause
 
+    /// <summary>Seconds until it gets hotter again, when that is wanted so long after it got calmer.</summary>
+    static double Back(double after, double wanted)
+    {
+        var music = Started(WithQuiet("{ \"at\": 4 }"), bucket: 2);
+        Go(music, 0, 20);
+        music.Wanted = 10;
+        double calm = GoUntil(music, 20, 20.125, 1) + after;
+        Go(music, calm - after, calm);
+        Assert.Equal(1, music.Heard!.Bucket);
+        music.Wanted = wanted;
+        return GoUntil(music, calm, calm + 0.125, 2) - calm;
+    }
+
+    [Fact]
+    public void Turning_back_is_only_hard_right_after_a_change_and_for_little()
+    {
+        const double Bar = 2.25;                        // it can only change on a bar line
+        Assert.InRange(Back(1, 16), Bar + 1, 15);       // a bit too calm, so there is no hurry
+        Assert.InRange(Back(1, 48), 0, Bar);            // far too calm
+        Assert.InRange(Back(30, 16), 0, 2 * Bar);       // the last change was long ago
+    }
+
     static Song WithRestart() => Stairs("\"restart\": { \"at\": [22, 42], \"from\": 50 }", "{ \"on\": \"restart\", \"parts\": [[90, 92]], \"ring\": 1 }, ");
 
     [Fact]

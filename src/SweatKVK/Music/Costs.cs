@@ -21,6 +21,9 @@ static class Costs
     public static double Pair(double seconds) => 4 * Math.Exp(-seconds * seconds / 16);
     /// <summary>Another track at the same place.</summary>
     public const double Switch = 0.05;
+    const double Inertia = 8, InertiaFor = 4;
+    /// <summary>Turning back so many seconds after it got hotter or calmer: 8 at once, 3 after 4 seconds and almost nothing after 15. Going on in the same direction is free.</summary>
+    public static double TurnBack(double seconds) => Inertia * Math.Exp(-seconds / InertiaFor);
     /// <summary>The same cut more often in a row than it can be taken.</summary>
     public const double TooOften = 1000;
 
