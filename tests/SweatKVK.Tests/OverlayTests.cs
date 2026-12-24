@@ -118,9 +118,9 @@ public class OverlayTests
         using var overlay = new Overlay();
         Play(overlay, 10, _ => 900);
         Assert.Equal((90.0, true), (Read(overlay).GetProperty("accuracy").GetDouble(), Read(overlay).GetProperty("effects").GetBoolean()));
-        overlay.Follow("a", 1000, null, new(Accuracy: false, Effects: false)); // in the middle of a run
+        overlay.Follow("a", 1000, null, new(Accuracy: false, Effects: false, Fixed: true)); // in the middle of a run
         var state = Read(overlay);
-        Assert.Equal((JsonValueKind.Null, false), (state.GetProperty("accuracy").ValueKind, state.GetProperty("effects").GetBoolean()));
+        Assert.Equal((JsonValueKind.Null, false, true), (state.GetProperty("accuracy").ValueKind, state.GetProperty("effects").GetBoolean(), state.GetProperty("fixed").GetBoolean()));
         Assert.All(state.GetProperty("points").EnumerateArray(), p => Assert.Equal(JsonValueKind.Null, p[2].ValueKind));
     }
 

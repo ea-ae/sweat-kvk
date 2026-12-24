@@ -45,6 +45,8 @@ public class Settings
     public bool OverlayAccuracy { get; set; } = true;
     /// <summary>What the overlay does while the run is on pace for a new best.</summary>
     public bool OverlayEffects { get; set; } = true;
+    /// <summary>The numbers stay where they are, instead of at the height of their lines.</summary>
+    public bool OverlayFixed { get; set; }
 
     [JsonIgnore] public Profile Default => Profiles[0];
 

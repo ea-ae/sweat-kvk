@@ -591,7 +591,7 @@ public class MainForm : Form
                     }
 
                     ClaimKeys(GameScreen.ActiveArea(kovaaks) != null);
-                    if (kovaaks.Count > 0) _overlay?.Follow(_playing, _best, _pace, new(_settings.OverlayPace, _settings.OverlayAccuracy, _settings.OverlayEffects));
+                    if (kovaaks.Count > 0) _overlay?.Follow(_playing, _best, _pace, new(_settings.OverlayPace, _settings.OverlayAccuracy, _settings.OverlayEffects, _settings.OverlayFixed));
                     if (!_settings.Enabled && _music == null && _overlay == null)
                     {
                         // Off means off: nothing is captured, and runs are tracked afresh once back on.

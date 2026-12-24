@@ -109,6 +109,8 @@ sealed class SettingsDialog : SectionDialog
         accuracy.CheckedChanged += (_, _) => current().OverlayAccuracy = accuracy.Checked;
         var effects = new Toggle { Text = "Effects", AutoSize = true, Checked = current().OverlayEffects };
         effects.CheckedChanged += (_, _) => current().OverlayEffects = effects.Checked;
+        var still = new Toggle { Text = "Fixed numbers", AutoSize = true, Checked = current().OverlayFixed };
+        still.CheckedChanged += (_, _) => current().OverlayFixed = still.Checked;
         var copied = Theme.Label("", Theme.Green);
         var copy = Theme.Button("Copy URL", () =>
         {
@@ -116,7 +118,7 @@ sealed class SettingsDialog : SectionDialog
             catch (System.Runtime.InteropServices.ExternalException) { copied.Text = ""; note.Text = "Clipboard in use by another program"; }
         });
         Section("OBS overlay", "Live graph of SPM, accuracy and PB.", on, note);
-        Section("Show", "", pace, accuracy, effects);
+        Section("Show", "", pace, accuracy, effects, still);
         Section("Browser source", $"Width {Overlay.Width}, height {Overlay.Height}.", Theme.Label(Overlay.Address), Line(copy, copied));
     }
 

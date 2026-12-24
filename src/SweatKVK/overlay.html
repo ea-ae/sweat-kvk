@@ -10,8 +10,8 @@
 <script>
 // Drawn in units of this size and scaled to the browser source, whatever that is.
 const W = 560, H = 230;
-const LEFT = 12, RIGHT = 392, TOP = 84, BOTTOM = 214; // the graph, with room for the numbers above
-const COLUMN = 418;  // where the labels stay once the lines have reached the right
+const LEFT = 12, RIGHT = 350, TOP = 40, BOTTOM = 196; // the graph
+const COLUMN = 372, FIXED = 100; // where the numbers are, and the height of SPM if that doesn't change
 const LEAN = 0.25;   // how far the numbers lean, like the keys of the input-overlay presets
 const FIRST = 3;     // SPM means nothing before this second
 const CYAN = '#5fe0f2', GREY = '#cfd2d8', EDGE = '#34353c';
@@ -71,6 +71,29 @@ function text(value, x, y, size, fill) {
   return width;
 }
 
+const widest = {};
+/** How wide a digit can get at a size. */
+function digits(size) {
+  if (widest[size]) return widest[size];
+  g.save();
+  g.font = `700 ${size}px Bahnschrift, "Arial Narrow", sans-serif`;
+  g.fontStretch = 'condensed';
+  widest[size] = Math.max(...[...'0123456789'].map(d => g.measureText(d).width));
+  g.restore();
+  return widest[size];
+}
+
+/** Points without their jitter: each the average of those up to a second and a half around it. The ends stay what they are. */
+function soft(points, column) {
+  const first = points[0][0], end = points[points.length - 1][0];
+  return points.map(p => {
+    const reach = Math.min(1.5, p[0] - first, end - p[0]) + 0.001;
+    let sum = 0, weights = 0;
+    for (const q of points) { const w = 1 - Math.abs(q[0] - p[0]) / reach; if (w > 0) { sum += q[column] * w; weights += w; } }
+    const smooth = [...p]; smooth[column] = sum / weights; return smooth;
+  });
+}
+
 function trace(points) {
   const path = new Path2D();
   points.forEach(([x, y], i) => path[i ? 'lineTo' : 'moveTo'](x, y));
@@ -103,8 +126,7 @@ function dot(x, y, radius, color) {
 }
 
 /** The lead over the PB run: a hint of gold with slanted bars, like the keys. Flat and still, which suits the bitrate of a stream. */
-function lead(s, v, x, y) {
-  const points = [...v.trail, [v.time, v.spm]];
+function lead(s, v, x, y, points) {
   let start = points.length - 1;
   while (start > 0 && points[start - 1][1] > ghostAt(s, points[start - 1][0])) start--;
   const part = points.slice(start);
@@ -153,41 +175,40 @@ function draw(s, v, glide) {
     if (s.spm != null && done.length) {
       const now = [x(v.time), y(ghostAt(s, v.time))];
       stroke(curve([...done.map(p => [x(p[0]), y(p[1])]), now]), '#fff', 2.25);
-      dot(...now, 3.5, '#fff');
     }
   }
-  const pbLabel = () => s.best && text('PB ' + Math.round(s.best), COLUMN, y(s.pace ? s.pace[s.pace.length - 1][1] : s.best), 25, GREY);
+  const yBest = () => y(s.pace ? s.pace[s.pace.length - 1][1] : s.best);
   if (s.spm == null) { // no run yet
-    pbLabel();
+    if (s.best) text('PB ' + Math.round(s.best), COLUMN, v.yPb = s.fixed ? FIXED + 38 : yBest(), 25, GREY);
     return;
   }
-  const spm = [...v.trail, [v.time, v.spm, v.accuracy, v.ahead, v.record]], at = spm.map(p => [x(p[0]), y(p[1])]), last = spm.length - 1;
-  const from = at[0][0], to = at[last][0], color = gold(v.ahead, v.record), effects = s.effects !== false && v.record > 0.01;
-  if (effects) lead(s, v, x, y);
-  // Thin where the run began and thick at its end, and one colour at a time.
-  for (const [ink, more] of [[EDGE, 3], [color, 0]])
-    for (let i = 1; i <= last; i++) {
-      const width = 1.8 + 4.4 * Math.pow((at[i][0] - from) / Math.max(1, to - from), 1.3);
-      stroke(i < last ? corner(at[i - 1], at[i], at[i + 1]) : trace([[(at[i - 1][0] + at[i][0]) / 2, (at[i - 1][1] + at[i][1]) / 2], at[i]]), ink, width + more);
-    }
+  const spm = soft([...v.trail, [v.time, v.spm]], 1), at = spm.map(p => [x(p[0]), y(p[1])]), last = spm.length - 1;
+  const color = gold(v.ahead, v.record), effects = s.effects !== false && v.record > 0.01;
+  if (effects) lead(s, v, x, y, spm);
+  stroke(curve(at), EDGE, 7.5); stroke(curve(at), color, 4.5);
   if (v.accuracy != null) {
-    const line = curve([...v.trail.filter(p => p[2] != null).map(p => [x(p[0]), yAccuracy(p[2])]), [x(v.time), yAccuracy(v.accuracy)]]);
+    const line = curve(soft([...v.trail.filter(p => p[2] != null), [v.time, 0, v.accuracy]], 2).map(p => [x(p[0]), yAccuracy(p[2])]));
     stroke(line, EDGE, 4.5); stroke(line, CYAN, 2.5);
   }
   const end = x(v.time);
   if (v.accuracy != null) dot(end, yAccuracy(v.accuracy), 4.5, CYAN);
   dot(end, y(v.spm), 7, color);
 
-  // The numbers go along with the end of the line, accuracy on top of SPM. They are always above both runs, so that they never
-  // have to change sides, and above the PB's label once they are next to it.
-  const beside = Math.min(end + 16, COLUMN), room = v.accuracy != null ? 38 : 0;
-  let ySpm = Math.min(y(v.spm), s.best ? y(ghostAt(s, v.time)) : H) - (s.best ? 24 : 0);
-  if (s.best && beside + 125 > COLUMN) ySpm = Math.min(ySpm, y(s.pace ? s.pace[s.pace.length - 1][1] : s.best) - 39);
-  ySpm = clamp(ySpm, 26 + room, H - 26);
-  v.ySpm = glide(v.ySpm ?? ySpm, ySpm, 8);
-  pbLabel();
-  if (v.accuracy != null) text(v.accuracy.toFixed(1) + '%', beside + 9, v.ySpm - 38, 27, CYAN);
-  text(String(Math.round(v.spm)), beside, v.ySpm, 52 * (1 + 0.16 * v.pop), effects ? glint(color, v.clock) : color);
+  // SPM is at the height where its line ends, so that says how the run stands. The PB is where its own line ends, and gives way:
+  // above SPM while it is ahead, below once it was overtaken. Or they all stay where they are.
+  const ySpm = s.fixed ? FIXED : clamp(y(v.spm), 26, H - 26);
+  if (s.best) {
+    v.over = v.spm >= s.best * (v.over ? 0.98 : 1); // clearly behind again before it goes back
+    const yPb = s.fixed || v.over ? Math.max(s.fixed ? 0 : yBest(), ySpm + 38) : Math.min(yBest(), ySpm - 38);
+    v.yPb = glide(v.yPb ?? yPb, yPb, 10);
+    g.globalAlpha = clamp((Math.abs(v.yPb - ySpm) - 29) / 7, 0, 1); // out of sight while they pass each other
+    text('PB ' + Math.round(s.best), COLUMN, v.yPb, 25, GREY);
+    g.globalAlpha = 1;
+  }
+  // Accuracy leaves room for the widest digits, so that it doesn't move with every number.
+  const number = String(Math.round(v.spm)), size = number.length > 4 ? 42 : 52;
+  text(number, COLUMN, ySpm, size * (1 + 0.06 * v.pop), effects ? glint(color, v.clock) : color);
+  if (v.accuracy != null) text(v.accuracy.toFixed(1) + '%', COLUMN + digits(size) * number.length + 11, ySpm + size * 0.13, 27, CYAN);
 }
 
 let before = performance.now();
@@ -197,12 +218,14 @@ function frame(now) {
   const glide = (from, to, speed) => from + (to - from) * (1 - Math.exp(-dt * speed));
   canvas.style.opacity = state && now - heardAt < 3000 ? 1 : 0; // hidden if the app was closed or there is no run
   if (state) {
-    const s = state, [low, high] = rangeOf(s), running = s.points.length > 0, second = running ? s.points[s.points.length - 1][0] : FIRST;
+    const s = state;
+    if (s.pace && !s.soft) [s.pace, s.soft] = [soft(s.pace, 1), true];
+    const [low, high] = rangeOf(s), running = s.points.length > 0, second = running ? s.points[s.points.length - 1][0] : FIRST;
     const lowAccuracy = Math.min(70, ...s.points.filter(p => p[2] != null).map(p => p[2] - 3));
     const span = () => Math.max(s.pace ? s.pace[s.pace.length - 1][0] : 60, shown.time);
     if (!shown || shown.run !== s.run || shown.running !== running) {
       const view = shown || { low, high, lowAccuracy };
-      shown = { run: s.run, running, low: view.low, high: view.high, lowAccuracy, time: second, pace: 1, spm: s.spm, nearSpm: s.spm, accuracy: s.accuracy, nearAccuracy: s.accuracy, trail: [], ahead: 0, record: 0, pop: 0, state: [0, 0] };
+      shown = { run: s.run, running, low: view.low, high: view.high, lowAccuracy, yPb: view.yPb, time: second, pace: 1, spm: s.spm, nearSpm: s.spm, accuracy: s.accuracy, nearAccuracy: s.accuracy, trail: [], ahead: 0, record: 0, pop: 0, state: [0, 0] };
       for (const [time, spm, accuracy] of s.points.slice(0, -1)) shown.trail.push([time, spm, accuracy, ...(shown.state = standing(s, time, spm, shown.state))]);
       [shown.ahead, shown.record] = shown.state;
       shown.span = view.span || span();
