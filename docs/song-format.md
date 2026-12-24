@@ -20,6 +20,17 @@ My song.zip
 - Import it in Settings > Music. If something is wrong, it tells you what and where.
 - To share it, use Export there. You can set a password.
 
+## The tool
+
+[`tools/song.py`](../tools/song.py) does the tedious parts. It needs Python, and the top of the file says what to install.
+
+1. `python song.py new song.mp3 "My song"` makes a folder with the audio, the beats and a first `song.json`.
+2. `python song.py click "My song"` writes the song with a click on every beat. Check that they are right.
+3. Fill in the parts in `song.json`, as described below.
+4. `python song.py jumps "My song"` suggests jumps. With `--from 60 90 --to 120 150` it only looks for those between two places.
+5. `python song.py listen "My song"` writes a short preview of every jump, cut like in the app. Throw out the bad ones.
+6. `python song.py pack "My song"` makes the zip.
+
 ## A complete example
 
 A short song at 120 BPM: a calm verse from 0 to 16 seconds, and a loud chorus from 16 to 32.
