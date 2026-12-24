@@ -8,6 +8,7 @@ A companion app for KovaaK's.
 - Uses your own sounds, or a voice that says what you type
 - Keeps separate profiles for different scenarios
 - Plays music that follows how your run is going (optional, bring your own song)
+- Shows your viewers a live graph of your SPM, accuracy and PB in OBS (optional)
 
 It reads your screen and KovaaK's saved files, and doesn't touch the game.
 
@@ -28,8 +29,7 @@ Turn it on in Settings > Music and import a song. None are included, but you can
 
 ## OBS overlay
 
-Off by default. Settings > Overlay turns on a live graph of your SPM, accuracy and PB that only your viewers see. In OBS, add a
-**Browser** source with the URL shown there, 560 wide and 230 high. Add `?demo` to the URL to place it without playing.
+Turn it on in Settings > Overlay and copy the URL. In OBS, add a **Browser** source with it, 560 wide and 230 high.
 
 ## Building
 
