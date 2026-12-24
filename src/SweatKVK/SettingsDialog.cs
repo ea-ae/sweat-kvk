@@ -11,7 +11,7 @@ sealed class SettingsDialog : SectionDialog
     /// <param name="gameFolder">Where the game was found, or null, and whether the user picked that folder.</param>
     /// <param name="export">Returns whether it was done, rather than cancelled.</param>
     public SettingsDialog(Func<(string? Path, bool Picked)> gameFolder, Action choose, Action findAutomatically, Func<bool> export, Func<bool> import,
-        Func<Settings> current, Func<Task<string?>> musicChanged)
+        Func<Settings> current, Func<Task<string?>> musicChanged, Func<string?> overlayChanged)
         : base("Settings", TextWidth)
     {
         Action ShowKeys = null!; // the profiles are others after an import
@@ -39,6 +39,9 @@ sealed class SettingsDialog : SectionDialog
 
         Page("Music");
         MusicPage(current, musicChanged);
+
+        Page("Overlay");
+        OverlayPage(current, overlayChanged);
 
         Page("Keybinds");
         var note = Theme.Label("", Theme.Orange);
@@ -85,6 +88,29 @@ sealed class SettingsDialog : SectionDialog
             Line(Link("Releases", "/releases/latest"), Link("GitHub", ""), Link("License", "/blob/master/LICENSE"), Link("Report issue", "/issues")));
 
         AddClose();
+    }
+
+    /// <param name="changed">Applies the settings, and gives a problem or null.</param>
+    void OverlayPage(Func<Settings> current, Func<string?> changed)
+    {
+        var on = new Toggle { Text = "On", AutoSize = true, Checked = current().OverlayOn };
+        var note = Theme.Label("", Theme.Orange);
+        (note.AutoSize, note.AutoEllipsis, note.Size, note.Margin) = (false, true, new Size(TextWidth, 22), new Padding(0, 4, 0, 4));
+        on.CheckedChanged += (_, _) =>
+        {
+            if (on.Checked == current().OverlayOn) return;
+            current().OverlayOn = on.Checked;
+            note.Text = changed() ?? "";
+            on.Checked = current().OverlayOn;
+        };
+        var copied = Theme.Label("", Theme.Green);
+        var copy = Theme.Button("Copy URL", () =>
+        {
+            try { Clipboard.SetText(Overlay.Address); copied.Text = "Copied"; }
+            catch (System.Runtime.InteropServices.ExternalException) { copied.Text = ""; note.Text = "Clipboard in use by another program"; }
+        });
+        Section("OBS overlay", "Live graph of SPM, accuracy and PB.", on, note);
+        Section("Browser source", $"Width {Overlay.Width}, height {Overlay.Height}.", Theme.Label(Overlay.Address), Line(copy, copied));
     }
 
     /// <param name="changed">Applies the settings, and gives a problem or null.</param>

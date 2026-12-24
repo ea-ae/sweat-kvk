@@ -38,6 +38,7 @@ public class MainForm : Form
     double? _best;
     int _runs;              // finished ones of this scenario, which the best is from
     Music.LiveMusic? _music; // only while it is on
+    Overlay? _overlay;      // only while it is on
     Task<string?> _musicChange = Task.FromResult<string?>(null);
     bool _finding;          // the best is still being looked up
     Task _refresh = Task.CompletedTask;
@@ -140,6 +141,7 @@ public class MainForm : Form
 
         Shown += async (_, _) => await WatchAsync(_stop.Token);
         Shown += async (_, _) => { if (_settings.MusicOn && await MusicChangedAsync() is { } problem) ShowStatus(Theme.Red, "Music: " + problem); };
+        if (_settings.OverlayOn) Shown += (_, _) => { if (OverlayChanged() is { } problem) ShowStatus(Theme.Red, "Overlay: " + problem); };
         // Going back to the game: a half-typed number counts, and the volume is saved.
         Deactivate += (_, _) => { _table.EndEdit(); Save(); };
         FormClosing += (_, _) => { _table.EndEdit(); _stop.Cancel(); Save(); };
@@ -359,6 +361,22 @@ public class MainForm : Form
         _music = null;
     }
 
+    /// <summary>Serves the overlay or not, as the settings say.</summary>
+    /// <returns>What went wrong, or null.</returns>
+    string? OverlayChanged()
+    {
+        _overlay?.Dispose();
+        _overlay = null;
+        string? problem = null;
+        if (_settings.OverlayOn)
+        {
+            try { _overlay = Overlay.Open(); }
+            catch (IOException e) { (problem, _settings.OverlayOn) = (e.Message, false); }
+        }
+        Save();
+        return problem;
+    }
+
     void Play(Trigger trigger) => _ = AlertSound.PlayAsync(_volume.Value, trigger);
 
     void OpenTrigger(Trigger trigger)
@@ -372,7 +390,7 @@ public class MainForm : Form
     void OpenSettings()
     {
         using var dialog = new SettingsDialog(() => (_statsFolder == null ? null : Path.GetDirectoryName(_statsFolder), _settings.GameFolder != null),
-            ChooseFolder, () => { _settings.GameFolder = null; Save(); FindStats(); ShowScenario(); }, ExportAll, ImportAll, () => _settings, MusicChangedAsync);
+            ChooseFolder, () => { _settings.GameFolder = null; Save(); FindStats(); ShowScenario(); }, ExportAll, ImportAll, () => _settings, MusicChangedAsync, OverlayChanged);
         _front = dialog;
         try { dialog.ShowDialog(this); }
         finally { _front = this; }
@@ -405,7 +423,7 @@ public class MainForm : Form
     void Use(Settings imported)
     {
         // These belong to this PC.
-        (imported.GameFolder, imported.MusicOn, imported.Song) = (_settings.GameFolder, _settings.MusicOn, _settings.Song);
+        (imported.GameFolder, imported.MusicOn, imported.Song, imported.OverlayOn) = (_settings.GameFolder, _settings.MusicOn, _settings.Song, _settings.OverlayOn);
         imported.KeepKeys(_settings);
         _settings = imported;
         _tabs.Tag = null; // the tabs belong to the old profiles
@@ -556,6 +574,7 @@ public class MainForm : Form
                             panel = null;
                             (_found, _missing) = (null, false);
                             _music?.Quit();
+                            _overlay?.Clear();
                         }
                         seenKovaaks = kovaaks.Count > 0;
                         // Not waited for, so that alerts carry on meanwhile.
@@ -567,7 +586,7 @@ public class MainForm : Form
                     }
 
                     ClaimKeys(GameScreen.ActiveArea(kovaaks) != null);
-                    if (!_settings.Enabled && _music == null)
+                    if (!_settings.Enabled && _music == null && _overlay == null)
                     {
                         // Off means off: nothing is captured, and runs are tracked afresh once back on.
                         monitor = new RunMonitor();
@@ -622,6 +641,7 @@ public class MainForm : Form
                                 var fired = monitor.Feed(reading, now, _settings.Enabled ? _settings.ProfileFor(_playing).Triggers : Enumerable.Empty<Trigger>(), _best);
                                 if (monitor.Unsure) wait = 1;
                                 _music?.Feed(monitor, reading, now);
+                                _overlay?.Feed(monitor, reading, now, _best);
                                 if (monitor.Interrupted) AlertSound.StopAlerts();
                                 foreach (var trigger in fired)
                                 {
@@ -664,6 +684,7 @@ public class MainForm : Form
         {
             AlertSound.StopAlerts();
             StopMusic();
+            _overlay?.Dispose();
             if (IsHandleCreated) ClaimKeys(false);
         }
     }

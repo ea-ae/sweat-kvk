@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<title>SweatKVK overlay</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; }
+  canvas { display: block; width: 100vw; height: 100vh; opacity: 0; transition: opacity .4s; }
+</style>
+<canvas></canvas>
+<script>
+// Drawn in units of this size and scaled to the browser source, whatever that is.
+const W = 560, H = 230;
+const LEFT = 12, RIGHT = 392, TOP = 46, BOTTOM = 210; // the graph
+const COLUMN = 418;  // where the labels stay once the lines have reached the right
+const LEAN = 0.25;   // how far the numbers lean, like the keys of the input-overlay presets
+const FIRST = 3;     // SPM means nothing before this second
+const CYAN = '#5fe0f2', GREY = '#cfd2d8', EDGE = '#34353c';
+
+const canvas = document.querySelector('canvas'), g = canvas.getContext('2d');
+let state = null, heardAt = -1e9;
+let shown = null; // what is on screen now, which glides to the state
+
+const clamp = (v, low, high) => Math.max(low, Math.min(high, v));
+
+/** Pale gold well below the PB, full gold at it, and deeper above. */
+function gold(share) {
+  const mix = (a, b, k) => `rgb(${a.map((v, i) => Math.round(v + (b[i] - v) * clamp(k, 0, 1)))})`;
+  return share < 1 ? mix([196, 176, 122], [255, 205, 50], (share - 0.88) / 0.12) : mix([255, 205, 50], [255, 176, 0], (share - 1) / 0.04);
+}
+
+/** The range of SPM in the graph. Around the PB, as the first seconds of a run can be absurdly high or low. */
+function rangeOf(s) {
+  const values = s.points.map(p => p[1]);
+  if (s.best) return [clamp(Math.min(...values) * 0.97, s.best * 0.5, s.best * 0.8), clamp(Math.max(...values) * 1.03, s.best * 1.1, s.best * 1.35)];
+  const middle = [...values].sort((a, b) => a - b)[values.length >> 1] || 1;
+  return [clamp(Math.min(...values) * 0.95, middle * 0.5, middle * 0.85), clamp(Math.max(...values) * 1.05, middle * 1.1, middle * 1.5)];
+}
+
+/** Text whose middle is at y. */
+function text(value, x, y, size, fill) {
+  g.save();
+  g.translate(x, y + size * 0.35);
+  g.transform(1, 0, -LEAN, 1, 0, 0);
+  g.font = `700 ${size}px Bahnschrift, "Arial Narrow", sans-serif`;
+  g.fontStretch = 'condensed';
+  g.lineJoin = 'round';
+  g.lineWidth = Math.max(3, size * 0.08);
+  g.strokeStyle = EDGE;
+  g.strokeText(value, 0, 0);
+  g.fillStyle = fill;
+  g.fillText(value, 0, 0);
+  const width = g.measureText(value).width;
+  g.restore();
+  return width;
+}
+
+function trace(points) {
+  const path = new Path2D();
+  points.forEach(([x, y], i) => path[i ? 'lineTo' : 'moveTo'](x, y));
+  return path;
+}
+
+function stroke(path, color, width) { g.strokeStyle = color; g.lineWidth = width; g.stroke(path); }
+
+function dot(x, y, radius, color) {
+  g.beginPath(); g.arc(x, y, radius, 0, 7);
+  g.fillStyle = color; g.fill();
+  g.strokeStyle = EDGE; g.lineWidth = 1.5; g.stroke();
+}
+
+function draw(s, v, glide) {
+  const w = Math.round(innerWidth * devicePixelRatio), h = Math.round(innerHeight * devicePixelRatio);
+  if (canvas.width !== w || canvas.height !== h) [canvas.width, canvas.height] = [w, h];
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.clearRect(0, 0, w, h);
+  const scale = Math.min(w / W, h / H);
+  g.setTransform(scale, 0, 0, scale, 0, 0);
+  g.lineJoin = g.lineCap = 'round';
+
+  // The run fills the width from its 30th second on, and gets denser after that.
+  const x = t => LEFT + (RIGHT - LEFT) * clamp((t - FIRST) / (Math.max(30, v.time * 1.05) - FIRST), 0, 1);
+  const y = n => BOTTOM - (BOTTOM - TOP) * clamp((n - v.low) / (v.high - v.low), 0, 1);
+  const yAccuracy = n => BOTTOM - (BOTTOM - TOP) * clamp((n - v.lowAccuracy) / (102 - v.lowAccuracy), 0, 1);
+  const past = s.points.slice(0, -1).filter(p => p[0] < v.time);
+
+  if (s.best) {
+    const line = trace([[LEFT - 8, y(s.best)], [COLUMN - 8, y(s.best)]]);
+    stroke(line, EDGE, 5); stroke(line, GREY, 2.5);
+  }
+  if (v.accuracy != null) {
+    const line = trace([...past.filter(p => p[2] != null).map(p => [x(p[0]), yAccuracy(p[2])]), [x(v.time), yAccuracy(v.accuracy)]]);
+    stroke(line, EDGE, 5); stroke(line, CYAN, 2.5);
+  }
+  const spm = [...past, [v.time, v.spm]];
+  stroke(trace(spm.map(p => [x(p[0]), y(p[1])])), EDGE, 8);
+  for (let i = 1; i < spm.length; i++)
+    stroke(trace([spm[i - 1], spm[i]].map(p => [x(p[0]), y(p[1])])), gold(s.best ? spm[i][1] / s.best : 1), 5);
+  const color = gold(s.best ? v.spm / s.best : 1), end = x(v.time);
+  if (v.accuracy != null) dot(end, yAccuracy(v.accuracy), 4.5, CYAN);
+  dot(end, y(v.spm), 7, color);
+
+  // The numbers follow the ends of their lines, and make room for the PB once they are next to it. SPM is above the PB's
+  // label if it is above the PB, but doesn't change sides for a hair's breadth.
+  const share = s.best ? v.spm / s.best : 1;
+  if (v.above == null || Math.abs(share - 1) > 0.005) v.above = share >= 1;
+  const beside = Math.min(end + 18, COLUMN), side = v.above ? -1 : 1;
+  let ySpm = y(v.spm), yAcc = v.accuracy != null ? yAccuracy(v.accuracy) : 0;
+  if (s.best && beside + 125 > COLUMN) {
+    const pb = y(s.best);
+    ySpm = v.above ? Math.min(ySpm, pb - 39) : Math.max(ySpm, pb + 39);
+    yAcc = v.above ? Math.max(yAcc, pb + 28) : Math.min(yAcc, pb - 28);
+  }
+  else if (Math.abs(yAcc - ySpm) < 40) yAcc = ySpm - side * 40;
+  ySpm = clamp(ySpm, 26, H - 26);
+  yAcc = clamp(yAcc, 16, H - 16);
+  v.ySpm = glide(v.ySpm ?? ySpm, ySpm, 10);
+  v.yAcc = glide(v.yAcc ?? yAcc, yAcc, 10);
+  if (s.best) text('PB ' + Math.round(s.best), COLUMN, y(s.best), 25, GREY);
+  if (v.accuracy != null) text(v.accuracy.toFixed(1) + '%', beside, v.yAcc, 27, CYAN);
+  text(String(Math.round(v.spm)), beside, v.ySpm, 52, color);
+}
+
+let before = performance.now();
+function frame(now) {
+  const dt = Math.min(0.1, (now - before) / 1000);
+  before = now;
+  const glide = (from, to, speed) => from + (to - from) * (1 - Math.exp(-dt * speed));
+  canvas.style.opacity = state && now - heardAt < 3000 ? 1 : 0; // hidden if the app was closed or there is no run
+  if (state) {
+    const s = state, [low, high] = rangeOf(s), time = s.points[s.points.length - 1][0];
+    const lowAccuracy = Math.min(70, ...s.points.filter(p => p[2] != null).map(p => p[2] - 3));
+    const wanted = { spm: s.spm, time, low, high, lowAccuracy };
+    if (!shown || shown.run !== s.run) shown = { run: s.run, ...wanted };
+    for (const [name, value] of Object.entries(wanted)) shown[name] = glide(shown[name], value, name === 'spm' ? 10 : 4);
+    shown.accuracy = s.accuracy == null ? null : glide(shown.accuracy ?? s.accuracy, s.accuracy, 10);
+    draw(s, shown, glide);
+  }
+  requestAnimationFrame(frame);
+}
+
+async function listen() {
+  try {
+    const next = await (await fetch('state', { cache: 'no-store' })).json();
+    if (next) [state, heardAt] = [next, performance.now()]; else heardAt = -1e9;
+    setTimeout(listen, 100);
+  } catch { setTimeout(listen, 1000); } // the app isn't open: keep trying
+}
+
+/** A made-up run, for placing the overlay without playing: ?demo, or ?demo=40 to stop at that second. */
+function demo(stop) {
+  const best = 1240, start = performance.now();
+  const spm = t => Math.round(best * (0.9 + 0.15 * t / 60 + 0.022 * Math.sin(t / 4.2) + 0.16 * Math.exp(-t / 5) * Math.sin(t * 1.5)));
+  const accuracy = t => 91 + 3 * Math.sin(t / 9 + 1) + 6 * Math.exp(-t / 6) * Math.cos(t * 1.3) - 1.5 * Math.sin(t / 3.1);
+  (function step() {
+    const passed = (performance.now() - start) / 1000, run = stop ? 0 : Math.floor(passed / 62), end = stop || Math.min(60, FIRST + passed % 62);
+    const points = [];
+    for (let t = FIRST; t <= end; t++) points.push([t, spm(t), accuracy(t)]);
+    const last = points[points.length - 1];
+    state = { run, spm: last[1], accuracy: last[2], best, points };
+    heardAt = performance.now();
+    setTimeout(step, 100);
+  })();
+}
+
+const query = new URLSearchParams(location.search);
+if (query.has('demo')) demo(+query.get('demo')); else listen();
+requestAnimationFrame(frame);
+</script>
+</html>

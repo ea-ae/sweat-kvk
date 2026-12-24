@@ -26,6 +26,11 @@ KovaaK's and Windows both need to be in English.
 
 Turn it on in Settings > Music and import a song. None are included, but you can [make your own](docs/song-format.md).
 
+## OBS overlay
+
+Off by default. Settings > Overlay turns on a live graph of your SPM, accuracy and PB that only your viewers see. In OBS, add a
+**Browser** source with the URL shown there, 560 wide and 230 high. Add `?demo` to the URL to place it without playing.
+
 ## Building
 
 `dotnet publish src/SweatKVK -p:PublishProfile=standalone` with .NET SDK 11.0.101.

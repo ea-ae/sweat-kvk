@@ -15,5 +15,6 @@
   <ItemGroup>
     <EmbeddedResource Include="app.ico" LogicalName="app.ico" />
     <EmbeddedResource Include="pipe.wav" LogicalName="pipe.wav" />
+    <EmbeddedResource Include="overlay.html" LogicalName="overlay.html" />
   </ItemGroup>
 </Project>

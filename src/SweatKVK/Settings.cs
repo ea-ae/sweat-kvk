@@ -38,6 +38,9 @@ public class Settings
     /// <summary>The song for dynamic music, as named in <see cref="Music.SongArchive"/>, or null for none.</summary>
     public string? Song { get; set; }
 
+    /// <summary>Serves the <see cref="Overlay"/> for OBS.</summary>
+    public bool OverlayOn { get; set; }
+
     [JsonIgnore] public Profile Default => Profiles[0];
 
     public Profile ProfileFor(string? scenario) =>
