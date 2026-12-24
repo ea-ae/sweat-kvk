@@ -118,6 +118,25 @@ public class PanelReaderTests
         }
         Assert.Equal(new Reading(seconds, expected, 3, 3, 100, 0.7, 1.476, 0), await LocateAndRead(frame));
     }
+
+    [Theory]
+    [InlineData(0.8f)]
+    [InlineData(0.65f)] // rows of 13 pixels
+    public async Task FindsASmallPanelAnywhereOnTheScreen(float size)
+    {
+        using var panel = new Bitmap(Path.Combine(AppContext.BaseDirectory, "session-panel.png"));
+        foreach (var at in new[] { new Point(45, 45), new Point(1500, 610), new Point(900, 1200) })
+        {
+            using var screen = new Bitmap(2560, 1440);
+            using (var g = Graphics.FromImage(screen))
+            {
+                g.Clear(Color.FromArgb(150, 150, 165));
+                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                g.DrawImage(panel, new RectangleF(at.X, at.Y, 236 * size, 168 * size), new RectangleF(38, 20, 236, 168), GraphicsUnit.Pixel);
+            }
+            Assert.Equal(new Reading(4, 406, 3, 3, 100, 0.7, 1.476, 0), await LocateAndRead(screen));
+        }
+    }
 }
 
 public class RunMonitorTests

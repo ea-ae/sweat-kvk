@@ -40,12 +40,38 @@ public class PanelReader
     public record Panel(Rectangle Area, float Pitch);
 
     /// <summary>Finds the panel anywhere in a screenshot by its labels.</summary>
-    public async Task<Panel?> LocateAsync(Bitmap image) =>
-        await LocateAsync(image, 1) ?? await LocateAsync(image, 2); // enlarging helps with small panels
-
-    async Task<Panel?> LocateAsync(Bitmap image, float scale)
+    public async Task<Panel?> LocateAsync(Bitmap image)
     {
-        var tokens = await RecognizeAsync(image, scale);
+        foreach (float scale in new[] { 1, 1.5f })
+        {
+            var tokens = await RecognizeAsync(image, scale);
+            if (Find(tokens, image.Size) is { } panel) return panel;
+            // Of a small panel only the title is readable, being larger, and not always well. A closer look there is quick.
+            foreach (var title in tokens.Select(t => (Token: t, Wrong: Differences(t.Text.ToUpperInvariant(), "SESSION")))
+                .Where(t => t.Wrong <= 3).OrderBy(t => t.Wrong).Take(3).Select(t => t.Token))
+                if (await LocateBelowAsync(image, title) is { } small) return small;
+        }
+        return null;
+    }
+
+    async Task<Panel?> LocateBelowAsync(Bitmap image, OcrToken title)
+    {
+        float pitch = title.Box.Width / 3.6f;
+        var area = Rectangle.Round(new RectangleF(title.Box.X - pitch, title.MidY - pitch * 1.2f, pitch * 13, pitch * 9));
+        area.Intersect(new Rectangle(Point.Empty, image.Size));
+        if (area.Width < 20 || area.Height < 20) return null;
+        using var part = image.Clone(area, PixelFormat.Format32bppArgb);
+        foreach (float target in new[] { TargetPitch, TargetPitch * 0.75f })
+        {
+            var tokens = await RecognizeAsync(part, Math.Clamp(target / pitch, 1, 8));
+            if (Find(tokens.Select(t => t with { Box = new(t.Box.X + area.X, t.Box.Y + area.Y, t.Box.Width, t.Box.Height) }).ToList(), image.Size) is { } panel)
+                return panel;
+        }
+        return null;
+    }
+
+    static Panel? Find(List<OcrToken> tokens, Size image)
+    {
         foreach (var spm in tokens.Where(t => IsLabel(t, "SPM")))
         {
             // KPS sits exactly three rows above SPM, sharing its left edge.
@@ -57,10 +83,24 @@ public class PanelReader
             float pitch = (spm.MidY - kps.MidY) / 3;
             var area = Rectangle.Round(new RectangleF(
                 spm.Box.X - pitch * 0.4f, kps.MidY - pitch * 3.4f, pitch * 11.7f, pitch * 8.2f));
-            area.Intersect(new Rectangle(Point.Empty, image.Size));
+            area.Intersect(new Rectangle(Point.Empty, image));
             return new Panel(area, pitch);
         }
         return null;
+    }
+
+    /// <summary>How many letters are wrong, missing or too many.</summary>
+    static int Differences(string text, string word)
+    {
+        var row = Enumerable.Range(0, word.Length + 1).ToArray();
+        for (int i = 1; i <= text.Length; i++)
+        {
+            int corner = row[0];
+            row[0] = i;
+            for (int j = 1; j <= word.Length; j++)
+                (corner, row[j]) = (row[j], Math.Min(Math.Min(row[j], row[j - 1]) + 1, corner + (text[i - 1] == word[j - 1] ? 0 : 1)));
+        }
+        return row[^1];
     }
 
     /// <summary>Returns null when the timer is unreadable. Unclear values are left out, not guessed.</summary>
