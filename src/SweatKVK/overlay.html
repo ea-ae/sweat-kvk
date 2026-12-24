@@ -60,6 +60,23 @@ function trace(points) {
   return path;
 }
 
+/** The same with rounded corners: from the middle of one piece to that of the next, around the point between them. */
+function corner(a, b, c) {
+  const path = new Path2D();
+  path.moveTo((a[0] + b[0]) / 2, (a[1] + b[1]) / 2);
+  path.quadraticCurveTo(b[0], b[1], (b[0] + c[0]) / 2, (b[1] + c[1]) / 2);
+  return path;
+}
+
+function curve(points) {
+  if (points.length < 3) return trace(points);
+  const path = new Path2D(), last = points.length - 1;
+  path.moveTo(...points[0]);
+  for (let i = 1; i < last; i++) path.quadraticCurveTo(...points[i], (points[i][0] + points[i + 1][0]) / 2, (points[i][1] + points[i + 1][1]) / 2);
+  path.lineTo(...points[last]);
+  return path;
+}
+
 function stroke(path, color, width) { g.strokeStyle = color; g.lineWidth = width; g.stroke(path); }
 
 function dot(x, y, radius, color) {
@@ -81,20 +98,25 @@ function draw(s, v, glide) {
   const x = t => LEFT + (RIGHT - LEFT) * clamp((t - FIRST) / (Math.max(30, v.time * 1.05) - FIRST), 0, 1);
   const y = n => BOTTOM - (BOTTOM - TOP) * clamp((n - v.low) / (v.high - v.low), 0, 1);
   const yAccuracy = n => BOTTOM - (BOTTOM - TOP) * clamp((n - v.lowAccuracy) / (102 - v.lowAccuracy), 0, 1);
-  const past = s.points.slice(0, -1).filter(p => p[0] < v.time);
+
 
   if (s.best) {
     const line = trace([[LEFT - 8, y(s.best)], [COLUMN - 8, y(s.best)]]);
     stroke(line, EDGE, 5); stroke(line, GREY, 2.5);
   }
   if (v.accuracy != null) {
-    const line = trace([...past.filter(p => p[2] != null).map(p => [x(p[0]), yAccuracy(p[2])]), [x(v.time), yAccuracy(v.accuracy)]]);
+    const line = curve([...v.trail.filter(p => p[2] != null).map(p => [x(p[0]), yAccuracy(p[2])]), [x(v.time), yAccuracy(v.accuracy)]]);
     stroke(line, EDGE, 5); stroke(line, CYAN, 2.5);
   }
-  const spm = [...past, [v.time, v.spm]];
-  stroke(trace(spm.map(p => [x(p[0]), y(p[1])])), EDGE, 8);
-  for (let i = 1; i < spm.length; i++)
-    stroke(trace([spm[i - 1], spm[i]].map(p => [x(p[0]), y(p[1])])), gold(s.best ? spm[i][1] / s.best : 1), 5);
+  const spm = [...v.trail, [v.time, v.spm]], at = spm.map(p => [x(p[0]), y(p[1])]), last = spm.length - 1;
+  const shade = i => gold(s.best ? spm[i][1] / s.best : 1);
+  stroke(curve(at), EDGE, 8);
+  if (last > 0) {
+    const middle = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+    stroke(trace([at[0], middle(at[0], at[1])]), shade(0), 5);
+    for (let i = 1; i < last; i++) stroke(corner(at[i - 1], at[i], at[i + 1]), shade(i), 5);
+    stroke(trace([middle(at[last - 1], at[last]), at[last]]), shade(last), 5);
+  }
   const color = gold(s.best ? v.spm / s.best : 1), end = x(v.time);
   if (v.accuracy != null) dot(end, yAccuracy(v.accuracy), 4.5, CYAN);
   dot(end, y(v.spm), 7, color);
@@ -113,8 +135,8 @@ function draw(s, v, glide) {
   else if (Math.abs(yAcc - ySpm) < 40) yAcc = ySpm - side * 40;
   ySpm = clamp(ySpm, 26, H - 26);
   yAcc = clamp(yAcc, 16, H - 16);
-  v.ySpm = glide(v.ySpm ?? ySpm, ySpm, 10);
-  v.yAcc = glide(v.yAcc ?? yAcc, yAcc, 10);
+  v.ySpm = glide(v.ySpm ?? ySpm, ySpm, 8);
+  v.yAcc = glide(v.yAcc ?? yAcc, yAcc, 8);
   if (s.best) text('PB ' + Math.round(s.best), COLUMN, y(s.best), 25, GREY);
   if (v.accuracy != null) text(v.accuracy.toFixed(1) + '%', beside, v.yAcc, 27, CYAN);
   text(String(Math.round(v.spm)), beside, v.ySpm, 52, color);
@@ -127,15 +149,31 @@ function frame(now) {
   const glide = (from, to, speed) => from + (to - from) * (1 - Math.exp(-dt * speed));
   canvas.style.opacity = state && now - heardAt < 3000 ? 1 : 0; // hidden if the app was closed or there is no run
   if (state) {
-    const s = state, [low, high] = rangeOf(s), time = s.points[s.points.length - 1][0];
+    const s = state, [low, high] = rangeOf(s), second = s.points[s.points.length - 1][0];
     const lowAccuracy = Math.min(70, ...s.points.filter(p => p[2] != null).map(p => p[2] - 3));
-    const wanted = { spm: s.spm, time, low, high, lowAccuracy };
-    if (!shown || shown.run !== s.run) shown = { run: s.run, ...wanted };
-    for (const [name, value] of Object.entries(wanted)) shown[name] = glide(shown[name], value, name === 'spm' ? 10 : 4);
-    shown.accuracy = s.accuracy == null ? null : glide(shown.accuracy ?? s.accuracy, s.accuracy, 10);
-    draw(s, shown, glide);
-  }
-  requestAnimationFrame(frame);
+    if (!shown || shown.run !== s.run)
+      shown = { run: s.run, low, high, lowAccuracy, time: second, pace: 1, spm: s.spm, nearSpm: s.spm, accuracy: s.accuracy, nearAccuracy: s.accuracy, trail: s.points.slice(0, -1) };
+    const v = shown;
+    v.low = glide(v.low, low, 3);
+    v.high = glide(v.high, high, 3);
+    v.lowAccuracy = glide(v.lowAccuracy, lowAccuracy, 3);
+
+    // The app only knows whole seconds, a few numbers in each. So time runs by itself here: a little faster if it is behind,
+    // and not at all once that second is over, as the run is then paused or done.
+    v.pace = glide(v.pace, v.time < second ? 1 + Math.min(2, second - v.time) : v.time < second + 1 ? 1 : 0, 8);
+    v.time += dt * v.pace;
+    // Smoothed twice, so that a new number doesn't even change the direction all at once.
+    v.nearSpm = glide(v.nearSpm, s.spm, 9);
+    v.spm = glide(v.spm, v.nearSpm, 9);
+    if (s.accuracy != null) {
+      v.nearAccuracy = glide(v.nearAccuracy ?? s.accuracy, s.accuracy, 9);
+      v.accuracy = glide(v.accuracy ?? s.accuracy, v.nearAccuracy, 9);
+    }
+    // The line is the way its end has gone.
+    const newest = v.trail[v.trail.length - 1];
+    if (!newest || v.time - newest[0] >= Math.max(0.2, v.time / 300)) v.trail.push([v.time, v.spm, v.accuracy]);
+    draw(s, v, glide);
+  }  requestAnimationFrame(frame);
 }
 
 async function listen() {
@@ -155,10 +193,10 @@ function demo(stop) {
     const passed = (performance.now() - start) / 1000, run = stop ? 0 : Math.floor(passed / 62), end = stop || Math.min(60, FIRST + passed % 62);
     const points = [];
     for (let t = FIRST; t <= end; t++) points.push([t, spm(t), accuracy(t)]);
-    const last = points[points.length - 1];
+    const last = points[points.length - 1] = [Math.floor(end), spm(end), accuracy(end)];
     state = { run, spm: last[1], accuracy: last[2], best, points };
     heardAt = performance.now();
-    setTimeout(step, 100);
+    setTimeout(step, 125);
   })();
 }
 
