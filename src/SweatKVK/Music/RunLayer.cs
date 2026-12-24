@@ -24,7 +24,7 @@ public class RunLayer
     readonly List<(double Time, double Intensity)> _lately = new(); // the readings of the last second, and the one before, not smoothed
     bool _running;
     Scale? _scale;
-    double? _length, _spm, _pausedAt, _fellAt;
+    double? _length, _spm, _pausedAt;
     double _startedAt, _intensity;
 
     /// <param name="ahead">Seconds before it is due that the music decides what to play.</param>
@@ -75,9 +75,6 @@ public class RunLayer
             _intensity = Math.Min(top, was + rise * (1 - Math.Exp(-sure / Delay)) + sure * Steady);
         }
         else _intensity = Math.Min(was, _lately.Max(r => r.Intensity));
-        if (_intensity < was) _fellAt = time;
-        // By its own number too, or else a lucky start would get around the smoothing.
-        _music.MayExceed = spm >= scale.Best * (1 - Tiny) && _intensity >= Scale.AtBest - Tiny && !(time - _fellAt < HeldFor - Tiny);
         _music.Wanted = _intensity;
     }
 
@@ -155,8 +152,8 @@ public class RunLayer
 
     void Forget()
     {
-        (_fellAt, _intensity) = (null, 0);
+        _intensity = 0;
         _lately.Clear();
-        (_music.Wanted, _music.MayExceed) = (null, false);
+        _music.Wanted = null;
     }
 }

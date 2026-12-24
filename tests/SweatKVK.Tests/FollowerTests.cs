@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Text.RegularExpressions;
 using SweatKVK;
 using SweatKVK.Music;
 using Xunit;
@@ -10,7 +11,17 @@ public class FollowerTests(ITestOutputHelper output)
 {
     static string Number(double x) => x.ToString(CultureInfo.InvariantCulture);
 
-    const string Five = "{ \"from\": 0, \"name\": \"Quiet\" }, { \"from\": 15, \"name\": \"Chill\" }, { \"from\": 50, \"name\": \"Moving\" }, { \"from\": 75, \"name\": \"Hyped\" }, { \"from\": 95, \"name\": \"All out\" }";
+    // The songs here have levels, from 1 on. A place of one fits what is from its number to that of the next, and is called after it.
+    static readonly double[] Five = { 0, 15, 50, 75, 95 };
+
+    static string Fits(double[] levels, int from, int to) => $"\"intensity\": [{Number(levels[from - 1])}, {Number(to < levels.Length ? levels[to] : 100)}]";
+
+    /// <summary>Writes "bucket": 2 as what the format has for it.</summary>
+    static string With(double[] levels, string json)
+    {
+        json = Regex.Replace(json, "\"buckets\": \\[(\\d+), (\\d+)\\]", m => Fits(levels, int.Parse(m.Groups[1].Value), int.Parse(m.Groups[2].Value)));
+        return Regex.Replace(json, "\"bucket\": (\\d+)", m => $"\"name\": \"{m.Groups[1].Value}\", {Fits(levels, int.Parse(m.Groups[1].Value), int.Parse(m.Groups[1].Value))}");
+    }
 
     /// <summary>The middle of one of those five.</summary>
     static double In(int bucket) => new[] { 7.5, 32.5, 62.5, 85, 97.5 }[bucket - 1];
@@ -23,13 +34,13 @@ public class FollowerTests(ITestOutputHelper output)
     }
 
     /// <summary>A song of 4 beats per bar. The rest is as in song.json.</summary>
-    static Song Make(int bars, string parts, string jumps, double leave, string starts = "{ \"at\": 0 }", string more = "", string endings = "", bool quiet = false, double beat = 0.5, string buckets = Five) => Song.Parse($$"""
-        { "format": 2, "title": "Test", "length": {{Number(bars * 4 * beat + 1)}}, "beatsPerBar": 4,
+    static Song Make(int bars, string parts, string jumps, double leave, string starts = "{ \"at\": 0 }", string more = "", string endings = "", bool quiet = false, double beat = 0.5, double[]? levels = null) => Song.Parse(With(levels ?? Five, $$"""
+        { "format": 3, "title": "Test", "length": {{Number(bars * 4 * beat + 1)}}, "beatsPerBar": 4,
           "beats": [{{string.Join(", ", Enumerable.Range(0, bars * 4 + 1).Select(i => Number(Math.Round(i * beat, 6))))}}],
           "tracks": { "main": { "file": "audio/a.mp3" }{{(quiet ? ", \"quiet\": { \"file\": \"audio/b.mp3\" }" : "")}} },
-          "buckets": [{{buckets}}], "parts": [{{parts}}], "jumps": [{{jumps}}], "starts": [{{starts}}], "leave": {{Number(leave)}},
+          "parts": [{{parts}}], "jumps": [{{jumps}}], "starts": [{{starts}}], "leave": {{Number(leave)}},
           "endings": [{{endings}} { "on": "end", "parts": [[1, 2]] }] {{(more == "" ? "" : ", " + more)}} }
-        """);
+        """));
 
     // 100 seconds, a bucket every 20, each with a loop. Ways lead one up and one down from the middle of each.
     static Song Stairs(string more = "", string endings = "") => Make(50,
@@ -61,7 +72,7 @@ public class FollowerTests(ITestOutputHelper output)
     static double GoUntil(Follower music, double from, double to, int bucket)
     {
         Go(music, from, to);
-        for (; music.Heard != bucket; to += 0.125)
+        for (; music.Heard!.Bucket != bucket; to += 0.125)
         {
             Assert.InRange(to, from, from + 300);
             music.Feed(to);
@@ -140,7 +151,7 @@ public class FollowerTests(ITestOutputHelper output)
             }
         return Make(buckets * 40, string.Join(", ", Enumerable.Range(0, buckets * 2).Select(i => $"{{ \"from\": {i * 40}, \"bucket\": {i / 2 + 1} }}")),
             string.Join(", ", jumps.Select(j => $"{{ \"from\": {Number(j.From)}, \"to\": {Number(j.To)} }}")), buckets * 80 - 2,
-            buckets: string.Join(", ", Enumerable.Range(0, buckets).Select(i => $"{{ \"from\": {Number(i * 100.0 / buckets)} }}")));
+            levels: Enumerable.Range(0, buckets).Select(i => i * 100.0 / buckets).ToArray());
     }
 
     /// <summary>Cuts and changes of the track to a bucket that is too hot, though it isn't calmer than the one before and the song could go on in another way.</summary>
@@ -188,11 +199,19 @@ public class FollowerTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public void An_intensity_belongs_to_the_bucket_that_begins_below_it()
+    public void Places_of_a_song_need_no_levels_in_common()
     {
-        var song = Stairs();
-        Assert.Equal(new[] { 1, 1, 2, 2, 3, 4, 5, 5, 5 }, new[] { 0, 14.9, 15, 49.9, 50, 75, 95, 100, 150 }.Select(song.BucketOf));
-        Assert.Equal(new[] { 0.0, 5, 0, 10, 0, 0 }, new[] { song.Distance(2, 20), song.Distance(2, 10), song.Distance(1, 10), song.Distance(1, 25), song.Distance(5, 100), song.Distance(5, 150) });
+        // Three that overlap.
+        var song = Make(60, "{ \"from\": 0, \"intensity\": [0, 45] }, { \"from\": 40, \"intensity\": [30, 70] }, { \"from\": 80, \"intensity\": [62.5, 100] }",
+            "{ \"from\": 38, \"to\": 2 }, { \"from\": 78, \"to\": 42 }, { \"from\": 118, \"to\": 82 }, " + string.Join(", ", new[] { 10, 20, 30 }.SelectMany(at => new[] { (at, at + 40), (at + 40, at + 80), (at + 40, at), (at + 80, at + 40) }).Select(j => $"{{ \"from\": {j.Item1}, \"to\": {j.Item2} }}")), 118);
+        var music = Started(song);
+        double now = 0;
+        foreach (var (wanted, least) in new[] { (10, 0), (50, 30), (90, 62.5), (150, 62.5), (20, 0), (50, 30) })
+        {
+            music.Wanted = wanted;
+            Go(music, now, now += 30);
+            Assert.Equal(least, music.Heard!.Least);
+        }
     }
 
     [Fact]
@@ -208,16 +227,16 @@ public class FollowerTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public void Nothing_is_too_hot_but_a_bit_more_can_be_allowed()
+    public void Nothing_is_too_hot()
     {
-        // Between the two of them there is nothing. Much closer is the hotter one.
+        // Between the two of them there is nothing. Closer is the hotter one.
         var song = Make(40, "{ \"from\": 0, \"bucket\": 2 }, { \"from\": 40, \"bucket\": 4 }", "{ \"from\": 38, \"to\": 2 }, { \"from\": 10, \"to\": 44 }, { \"from\": 26, \"to\": 50 }, { \"from\": 76, \"to\": 42 }, { \"from\": 60, \"to\": 4 }", 76);
         var music = Started(song);
         music.Wanted = 73;
         Assert.All(Beats(Go(music, 0, 200)), b => Assert.Equal(2, b.Bucket));
-        music.MayExceed = true;
+        music.Wanted = 76;
         Assert.Equal(4, Beats(Go(music, 200, 240))[^1].Bucket);
-        music.Wanted = 40;                              // one more than this would still be too hot
+        music.Wanted = 40;
         Go(music, 240, 280);
         Assert.All(Beats(Go(music, 280, 400)), b => Assert.Equal(2, b.Bucket));
     }
@@ -320,7 +339,7 @@ public class FollowerTests(ITestOutputHelper output)
     [Fact]
     public void Small_changes_around_a_border_do_not_make_it_restless()
     {
-        double Cuts(Func<int, Random, double> wanted, bool may)
+        double Cuts(Func<int, Random, double> wanted)
         {
             int cuts = 0;
             for (int seed = 0; seed < 20; seed++)
@@ -330,7 +349,6 @@ public class FollowerTests(ITestOutputHelper output)
                 for (int i = 0; i < 480; i++)
                 {
                     music.Wanted = wanted(i, random);
-                    music.MayExceed = may && random.Next(60) != 0 && music.Wanted > 75;
                     cuts += Beats(music.Feed(i / 8.0)).Count(b => b.Jump != null);
                 }
             }
@@ -338,9 +356,9 @@ public class FollowerTests(ITestOutputHelper output)
         }
         // Around 75, where the last bucket begins: up slowly and down in steps, about every 2 seconds.
         double level = 75;
-        double restless = Cuts((i, random) => level = random.Next(16) == 0 ? level - random.Next(3, 9) : Math.Min(80, level + 0.35), true), steady = Math.Max(Cuts((_, _) => 71, false), Cuts((_, _) => 79, false));
+        double restless = Cuts((i, random) => level = random.Next(16) == 0 ? level - random.Next(3, 9) : Math.Min(80, level + 0.35)), steady = Math.Max(Cuts((_, _) => 71), Cuts((_, _) => 79));
         output.WriteLine($"{restless} cuts in a run, {steady} with a steady number");
-        Assert.InRange(restless, 1, steady + 1.5);
+        Assert.InRange(restless, 0.25, steady + 1.5);
     }
 
     [Fact]
@@ -636,10 +654,10 @@ public class FollowerTests(ITestOutputHelper output)
             int heard = 0;
             for (int change = 0; change < 5; change++)
             {
-                int to = random.Next(1, 6), most = Math.Min(5, to + (music.MayExceed = random.Next(3) == 0 ? true : false).CompareTo(false));
+                int to = random.Next(1, 6);
                 (music.Wanted, var from) = (In(to), last);
                 var way = Beats(Go(music, change * 40, change * 40 + 40));
-                Assert.Empty(TooHot(song, way, most));
+                Assert.Empty(TooHot(song, way, to));
                 Assert.All(way, b => Assert.Equal(b.To - b.From, b.Length));
                 var places = new List<Model.Place>();
                 foreach (var b in way)
@@ -652,7 +670,7 @@ public class FollowerTests(ITestOutputHelper output)
                 }
                 // Up to a bucket where it can stay for a while.
                 if (good && from is { } here && heard < to && model.Soonest(here, to) is { } beats and < 60) late.Add(places.FindIndex(p => model.Bucket(p) == to) is >= 0 and var found ? found - beats : 99);
-                heard = music.Heard;
+                heard = music.Heard!.Bucket;
             }
         }
         late.Sort();
@@ -763,7 +781,7 @@ public class FollowerTests(ITestOutputHelper output)
 
     // ---- Restart, pause
 
-    static Song WithRestart() => Stairs("\"restart\": { \"at\": [22, 42], \"from\": 3 }", "{ \"on\": \"restart\", \"parts\": [[90, 92]], \"ring\": 1 }, ");
+    static Song WithRestart() => Stairs("\"restart\": { \"at\": [22, 42], \"from\": 50 }", "{ \"on\": \"restart\", \"parts\": [[90, 92]], \"ring\": 1 }, ");
 
     [Fact]
     public void A_restart_goes_on_at_a_verse_after_a_short_ending()
@@ -916,7 +934,7 @@ public class FollowerTests(ITestOutputHelper output)
     }
 
     const string OneJump = """
-            { "format": 2, "title": "Test", "length": 12, "beatsPerBar": 1, "beats": [0, 4, 8, 10], "tracks": { "main": { "file": "audio/a.mp3" } }, "buckets": [{ "from": 0 }], "parts": [{ "from": 0, "bucket": 1 }],
+            { "format": 3, "title": "Test", "length": 12, "beatsPerBar": 1, "beats": [0, 4, 8, 10], "tracks": { "main": { "file": "audio/a.mp3" } }, "parts": [{ "from": 0, "intensity": [0, 100] }],
               "jumps": [{ "from": 4, "to": 8, "leave": 4.1, "land": 8.05 }, { "from": 10, "to": 0 }], "starts": [{ "at": 0 }], "endings": [{ "on": "end" }], "leave": 10 }
             """;
 
@@ -959,7 +977,7 @@ public class FollowerTests(ITestOutputHelper output)
     public void After_a_cut_the_volume_stays_and_then_slowly_becomes_the_songs_own()
     {
         var jumps = Song.Parse("""
-            { "format": 2, "title": "Test", "length": 60, "beatsPerBar": 1, "beats": [0, 4, 20, 24, 60], "tracks": { "main": { "file": "audio/a.mp3" } }, "buckets": [{ "from": 0 }], "parts": [{ "from": 0, "bucket": 1 }],
+            { "format": 3, "title": "Test", "length": 60, "beatsPerBar": 1, "beats": [0, 4, 20, 24, 60], "tracks": { "main": { "file": "audio/a.mp3" } }, "parts": [{ "from": 0, "intensity": [0, 100] }],
               "jumps": [{ "from": 4, "to": 20, "gain": 4 }, { "from": 24, "to": 4, "gain": 1 }, { "from": 60, "to": 0 }], "starts": [{ "at": 0 }], "endings": [{ "on": "end" }], "leave": 60 }
             """).Jumps;
         Func<double, double> Decibels(params Instruction[] then)
@@ -1006,9 +1024,9 @@ public class FollowerTests(ITestOutputHelper output)
             music.Fill(block);
             if (block.All(s => s == 0)) quiet = quiet == 0 ? now : quiet; else quiet = 0;
         }
-        Assert.Contains(log, l => l.Contains("Chill wanted"));
-        Assert.Contains(log, l => l.Contains("Hyped wanted"));
-        Assert.Contains(log, l => l.Contains("Transition") && l.Contains("Hyped, wanted"));
+        Assert.Contains(log, l => l.Contains("wanted at 900 SPM"));
+        Assert.Contains(log, l => l.Contains("wanted at 1010 SPM"));
+        Assert.Contains(log, l => l.Contains("Transition") && l.Contains("4 (75 to 95), wanted"));
         var end = Assert.Single(log, l => l.Contains("Ending"));
         output.WriteLine(string.Join("\n", log));
         Assert.InRange(double.Parse(end.TrimStart().Split(' ')[0], CultureInfo.InvariantCulture), 59.8, 62.1); // on the next bar line at the latest
@@ -1122,11 +1140,11 @@ public class FollowerTests(ITestOutputHelper output)
         var parts = string.Join(", ", Enumerable.Range(0, 400).Select(i => $"{{ \"from\": {Number(i * 4 * 4 * 0.4 / 2)}, \"bucket\": {random.Next(1, 6)} }}"));
         var jumps = string.Join(", ", Enumerable.Range(0, 300).Select(i => i == 0 ? 4990 : random.Next(80, 4990)).Select(b => $"{{ \"from\": {Number(Math.Round(b * 0.4, 6))}, \"to\": {Number(Math.Round((b - 4 * random.Next(1, 20)) * 0.4, 6))} }}"));
         string file = "{ \"file\": \"audio/a.mp3\" }", alternative = string.Join(", ", new[] { "a", "b", "c" }.Select((n, i) => $"{{ \"track\": \"{n}\", \"from\": 0, \"to\": 1992, \"bucket\": {i + 1} }}"));
-        var song = Song.Parse($$"""
-            { "format": 2, "title": "Test", "length": 2000, "beatsPerBar": 4, "beats": [{{string.Join(", ", Enumerable.Range(0, 4997).Select(i => Number(Math.Round(i * 0.4, 6))))}}],
-              "tracks": { "main": {{file}}, "a": {{file}}, "b": {{file}}, "c": {{file}} }, "buckets": [{{Five}}], "parts": [{{parts}}], "alternatives": [{{alternative}}], "jumps": [{{jumps}}],
+        var song = Song.Parse(With(Five, $$"""
+            { "format": 3, "title": "Test", "length": 2000, "beatsPerBar": 4, "beats": [{{string.Join(", ", Enumerable.Range(0, 4997).Select(i => Number(Math.Round(i * 0.4, 6))))}}],
+              "tracks": { "main": {{file}}, "a": {{file}}, "b": {{file}}, "c": {{file}} }, "parts": [{{parts}}], "alternatives": [{{alternative}}], "jumps": [{{jumps}}],
               "starts": [{ "at": 0 }], "endings": [{ "on": "end" }], "leave": 1996, "limits": { "beatsBetweenJumps": 16 } }
-            """);
+            """));
         var clock = Stopwatch.StartNew();
         var music = Started(song);
         double load = clock.Elapsed.TotalSeconds, most = 0;
@@ -1140,4 +1158,12 @@ public class FollowerTests(ITestOutputHelper output)
         output.WriteLine(FormattableString.Invariant($"Load {load:0.0} s, longest beat {most * 1000:0} ms"));
         Assert.True(load < 20 && most < 2);
     }
+}
+
+/// <summary>In the songs of the tests, each place is called after its level.</summary>
+static class Levels
+{
+    extension(Place place) { public int Bucket => int.Parse(place.Name); }
+    extension(PlayBeat beat) { public int Bucket => beat.Place!.Bucket; }
+    public static int BucketAt(this Song song, int beat) => song.PartAt(beat).Bucket;
 }

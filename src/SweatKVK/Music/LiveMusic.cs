@@ -14,6 +14,7 @@ public sealed class LiveMusic : IDisposable
     const double Noticed = 0.75;                  // the panel shows a new run so long after the game counts its start
     const double PausedAfter = 1.6, LostAfter = 3; // seconds without a tick of the panel's timer: when it was read, and when it wasn't
     const double MostSpm = 3;                     // times the best: more than that was misread
+    const double Worth = 10;                      // by how much the wanted intensity has to change for the log
     const double EndMargin = 1.5;                 // so close to its end, a run that stands still is over, not paused
 
     /// <summary>What is known about the scenario being played.</summary>
@@ -24,7 +25,6 @@ public sealed class LiveMusic : IDisposable
     }
 
     readonly object _lock = new();
-    readonly Song _song;
     readonly SongPlayer _player;
     readonly Follower _music;
     readonly RunLayer _run;
@@ -37,7 +37,7 @@ public sealed class LiveMusic : IDisposable
     int _ticks;             // since the last pause
     int? _shown;            // the panel's timer at the last look, or null if it wasn't read
     double _startedSound;             // for the log: the start on the player's clock
-    int? _said;                       // the wanted bucket, as last logged
+    double? _said;                    // the wanted intensity, as last logged
     string _track = "";               // the same for the song's track
     double _songAt;                   // where in the song it is
     Scenario? _scenario;
@@ -45,7 +45,7 @@ public sealed class LiveMusic : IDisposable
 
     public LiveMusic(Song song, SongPlayer player, Action<string>? log = null)
     {
-        (_song, _player, _music, _log) = (song, player, new Follower(song), log ?? (_ => { }));
+        (_player, _music, _log) = (player, new Follower(song), log ?? (_ => { }));
         _run = new RunLayer(_music, 0.25 + Heard + BetweenReadings);
     }
 
@@ -139,10 +139,9 @@ public sealed class LiveMusic : IDisposable
             }
             _spm = reading?.Spm ?? _spm;
             _run.Feed(sound, reading?.Spm);
-            int? wanted = _music.Wanted is { } intensity ? _song.BucketOf(intensity) : null;
-            if (wanted == _said) return;
-            _said = wanted;
-            if (wanted != null) _log(FormattableString.Invariant($"{RunTime(_player.Now)}  {Name(wanted.Value)} wanted at {_spm:0} SPM"));
+            if (_music.Wanted is { } wanted && Math.Abs(wanted - _said ?? double.MaxValue) < Worth || _music.Wanted == _said) return;
+            _said = _music.Wanted;
+            if (_said != null) _log(FormattableString.Invariant($"{RunTime(_player.Now)}  {_said:0} wanted at {_spm:0} SPM"));
         }
     }
 
@@ -169,7 +168,7 @@ public sealed class LiveMusic : IDisposable
         }
     }
 
-    string Name(int bucket) => _song.Buckets[bucket - 1].Name is var name && name.Trim() != "" ? name : $"Bucket {bucket}";
+    static string Name(Place? place) => FormattableString.Invariant($"{place?.Name} ({place?.Least:0} to {place?.Most:0})");
     string RunTime(double at) => FormattableString.Invariant($"{at - Heard - _startedSound,5:0.0} s");
     static string SongTime(double song) => FormattableString.Invariant($"{(int)(song / 60)}:{song % 60:00.00}");
 
@@ -195,9 +194,9 @@ public sealed class LiveMusic : IDisposable
 
     void Log(PlayBeat beat)
     {
-        if (beat.Jump != null) _log(FormattableString.Invariant($"{RunTime(beat.At)}  Transition {SongTime(_songAt)} > {SongTime(beat.From)}, {Name(beat.Bucket)}, wanted {_music.Wanted:0}"));
+        if (beat.Jump != null) _log(FormattableString.Invariant($"{RunTime(beat.At)}  Transition {SongTime(_songAt)} > {SongTime(beat.From)}, {Name(beat.Place)}, wanted {_music.Wanted:0}"));
         _songAt = beat.To;
-        if (beat.Track != _track) _log(FormattableString.Invariant($"{RunTime(beat.At)}  Track \"{_track = beat.Track}\", {Name(beat.Bucket)}, wanted {_music.Wanted:0}"));
+        if (beat.Track != _track) _log(FormattableString.Invariant($"{RunTime(beat.At)}  Track \"{_track = beat.Track}\", {Name(beat.Place)}, wanted {_music.Wanted:0}"));
     }
 
     public void Dispose() => _speakers?.Dispose();

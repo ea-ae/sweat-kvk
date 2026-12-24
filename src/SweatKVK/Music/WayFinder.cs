@@ -20,7 +20,7 @@ sealed class WayFinder
 
     struct Way
     {
-        public int Node, First, Row, Jump, Bucket;
+        public int Node, First, Row, Jump, Fit;
         public Kind Kind;
         public int From, Earlier;           // the beat where it began or landed last, and the stretch before that
         public double FromAt, CutAt, PeakAt;
@@ -75,11 +75,11 @@ sealed class WayFinder
     }
 
     /// <summary>What has been played so far.</summary>
-    /// <param name="Bucket">The one heard last.</param>
+    /// <param name="Fit">What the place heard last fits, see <see cref="SongMap.FitOf"/>.</param>
     /// <param name="From">The beat where the song began or landed last.</param>
     /// <param name="CutAt">When the last cut was.</param>
     /// <param name="Jump">The last jump, and how many times in a row it was taken.</param>
-    public record struct Past(int Bucket, int From, double CutAt, int Jump, int Row);
+    public record struct Past(int Fit, int From, double CutAt, int Jump, int Row);
 
     /// <summary>The option to take on a node.</summary>
     /// <param name="due">When the end is, or null if that isn't known.</param>
@@ -88,11 +88,11 @@ sealed class WayFinder
     public int Find(int node, double now, Past past, double wanted, double? due, double start, double length)
     {
         int first = _map.First(node), only = first, open = 0;
-        for (int o = first; o < _map.First(node + 1); o++) if (_map.MayTake(o, node, past.Bucket)) (only, open) = (o, open + 1);
+        for (int o = first; o < _map.First(node + 1); o++) if (_map.MayTake(o, node, past.Fit)) (only, open) = (o, open + 1);
         if (open <= 1) return only;
         var here = new Way
         {
-            Node = node, First = -1, Row = past.Row, Jump = past.Jump, Bucket = past.Bucket, From = _map.BeatOf(node), Earlier = -1, FromAt = now, CutAt = past.CutAt, PeakAt = _peakAt, Time = now, Fade = 1,
+            Node = node, First = -1, Row = past.Row, Jump = past.Jump, Fit = past.Fit, From = _map.BeatOf(node), Earlier = -1, FromAt = now, CutAt = past.CutAt, PeakAt = _peakAt, Time = now, Fade = 1,
         };
         (_wanted, _start, _length) = (wanted, start, length);
         var best = Search(here, past.From, due);
@@ -130,7 +130,7 @@ sealed class WayFinder
                 for (int o = _map.First(node); o < end; o++)
                 {
                     double at = At(o, way.Time);
-                    if (!_map.MayTake(o, node, way.Bucket)) continue;
+                    if (!_map.MayTake(o, node, way.Fit)) continue;
                     int jump = _map.JumpOf(o), target = _map.Target(o), place = _map.BeatOf(target), next = _map.Next(target);
                     double length = _map.LengthOf(target), cost = _map.CostOf(o, node);
                     if (_map.Enters(o)) cost += Costs.EndPart((at - _start) / _length, _wanted);
@@ -146,10 +146,10 @@ sealed class WayFinder
                         if (stretch < 0) stretch = Remember(way, beat);
                         (to.Jump, to.From, to.FromAt, to.Earlier, to.CutAt) = (jump, place, at, stretch, at);
                     }
-                    else if (target == node && _map.Rises(way.Bucket, node)) cost += Costs.Rise;
+                    else if (target == node && _map.Rises(way.Fit, node)) cost += Costs.Rise;
                     if (memory) cost += length * Repetition(to, place, at);
 
-                    (to.Node, to.Bucket, to.Time) = (next, _map.BucketOf(target), at + length);
+                    (to.Node, to.Fit, to.Time) = (next, _map.FitOf(target), at + length);
                     if (to.First < 0) to.First = o;
                     to.Cost += to.Fade * cost;
                     to.Fade *= _map.FadeOf(target);

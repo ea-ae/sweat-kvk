@@ -1,7 +1,7 @@
 namespace SweatKVK.Music;
 
 /// <summary>
-/// What a way through a song costs, in seconds of waiting: 1 is a second in a bucket that isn't the wanted one. The least sum
+/// What a way through a song costs, in seconds of waiting: 1 is a second at a place that isn't as intense as wanted. The least sum
 /// wins. What can't be bought at any cost is in <see cref="SongMap.MayTake"/>. All that can be tuned is here.
 /// </summary>
 static class Costs
@@ -10,7 +10,7 @@ static class Costs
     public const double Foresight = 30;
 
     const double Border = 2, PerPoint = 0.04;
-    /// <summary>A second in a bucket that is so far from the wanted intensity: 0.2 for 1, 1.1 for 5, 1.8 for 20 and 3 for 50. Right at a border it is little, or the song would never rest there.</summary>
+    /// <summary>A second at a place that is so far from the wanted intensity: 0.2 for 1, 1.1 for 5, 1.8 for 20 and 3 for 50. Right at a border it is little, or the song would never rest there.</summary>
     public static double Off(double distance) => distance * distance / (distance * distance + Border * Border) + PerPoint * distance;
 
     /// <summary>Any cut, so that there are none for nothing.</summary>
@@ -24,7 +24,7 @@ static class Costs
     /// <summary>The same cut more often in a row than it can be taken.</summary>
     public const double TooOften = 1000;
 
-    /// <summary>Playing on into a bucket that is too hot. Far more than anything else, so it only happens if there is no way around it.</summary>
+    /// <summary>Playing on into a place that is too hot. Far more than anything else, so it only happens if there is no way around it.</summary>
     public const double Rise = 1e4;
 
     /// <summary>Seconds that count as lately.</summary>

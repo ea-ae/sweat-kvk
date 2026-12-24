@@ -26,7 +26,7 @@ A short song at 120 BPM: a calm verse from 0 to 16 seconds, and a loud chorus fr
 
 ```jsonc
 {
-  "format": 2,
+  "format": 3,
   "title": "My song",
   "length": 33,
   "beatsPerBar": 4,
@@ -38,13 +38,9 @@ A short song at 120 BPM: a calm verse from 0 to 16 seconds, and a loud chorus fr
     32 // the end of the last bar
   ],
   "tracks": { "main": { "file": "audio/song.mp3" } },
-  "buckets": [
-    { "from": 0, "name": "Calm" },
-    { "from": 60, "name": "Loud" }
-  ],
   "parts": [
-    { "from": 0, "name": "Verse", "bucket": 1 },
-    { "from": 16, "name": "Chorus", "bucket": 2 }
+    { "from": 0, "name": "Verse", "intensity": [0, 60] },
+    { "from": 16, "name": "Chorus", "intensity": [60, 100] }
   ],
   "jumps": [
     { "from": 14, "to": 2 },  // the verse again
@@ -63,7 +59,7 @@ All of these fields are required. Everything further down that isn't in this exa
 All times are seconds in the main track. Comments and trailing commas are fine. Unknown fields are an error, so that typos
 don't go unnoticed.
 
-## Intensity and buckets
+## Intensity
 
 SweatKVK turns the run into an intensity:
 
@@ -75,13 +71,15 @@ SweatKVK turns the run into an intensity:
 | 95 | on pace for a new best |
 | above 95 | even better |
 
-**Buckets** divide that into levels, from calm to intense. You can have as many as your song needs, up to 50. Each has the intensity at
-which it begins (`from`), and lasts until the next one. The first begins at 0, and all others below 100. The names are only
-for you and the log.
+For every part of the song you say which intensities it fits, as the lowest and the highest one from 0 to 100:
+`"intensity": [50, 75]`. The music goes where the run fits.
 
-Five that work well: 0 quiet, 15 verse, 50 chorus, 75 solo, 95 climax. The last one then means "on pace for a new best".
+- Below the lowest one, the part is too hot: SweatKVK doesn't jump up to it.
+- Above the highest one it is too calm, and SweatKVK looks for something hotter. If the highest is 100, nothing is too much for it.
+- The ranges can touch, overlap, or be different for every part. Together they should cover 0 to 100.
 
-Everywhere else, buckets are given by number. **1 is the calmest.**
+Something that works well: quiet 0 to 15, verse 15 to 50, chorus 50 to 75, solo 75 to 95, climax 95 to 100. The climax then
+means "on pace for a new best".
 
 ## Beats
 
@@ -103,8 +101,8 @@ Each part begins on a bar line and lasts until the next part. The first one begi
 | Field | |
 | --- | --- |
 | `from` | where it begins |
-| `bucket` | how intense it is |
-| `name` | only for you |
+| `intensity` | which intensities it fits |
+| `name` | only for you and the log |
 | `noEnd` | `true` if the music should never end here, for example in a build-up |
 | `endBars` | the bars of a round on which it can end, such as `[1, 3]`. All of them if left out |
 | `peak` | for the grand finale: the bar line of its biggest hit. SweatKVK saves this part for late in a great run, and tries to hit the peak just as the run ends |
@@ -124,7 +122,7 @@ A jump goes from one beat to another. The beat at `from` isn't played. The one a
 
 What a song needs:
 
-- **A loop in every bucket**, so that it can stay there. Better a long one or several: when the same bit would come a third time
+- **A loop for every intensity**, so that it can stay there. Better a long one or several: when the same bit would come a third time
   within 40 seconds, SweatKVK rather goes somewhere else, even if that fits the run less.
 - **Ways up and down from many places.** The music can only react at a jump. With one way out every 20 seconds, it can be 20
   seconds late.
@@ -157,31 +155,31 @@ beat, the place to leave and the place to land: `"exact": [[8, 7.99, 8.01]]`.
 | `track` | begins on another track, see below |
 | `until` | how many seconds it stays on that track at most, while the intensity isn't known yet |
 
-`restart` is for when the player restarts a run: `"restart": { "at": [4], "from": 2 }`. If the music is in bucket `from` or
-above, it plays the `restart` ending and goes on at one of the bar lines in `at`. Below that, or without `restart`, it just
-plays on.
+`restart` is for when the player restarts a run: `"restart": { "at": [4], "from": 60 }`. If the music is in a part whose lowest
+intensity is `from` or more, it plays the `restart` ending and goes on at one of the bar lines in `at`. In calmer parts, or
+without `restart`, it just plays on.
 
 ## Endings
 
 | Field | |
 | --- | --- |
 | `on` | `end` for a normal end, `best` for a new best, `restart` for a restart |
-| `buckets` | the first and the last bucket that it is for, such as `[1, 2]`. All if left out |
+| `intensity` | only for parts whose lowest intensity is in this range, such as `[0, 50]`: from 0 to just below 50. All if left out |
 | `parts` | pieces of the song that play one after the other, each with a from and a to |
 | `ring` | how many seconds the last sound takes to fade out |
 | `volume` | 1 if left out |
 
 The first one that fits is used. If there is none for `best` or `restart`, an `end` one plays. So there has to be one for
-`end` without `buckets`.
+`end` without `intensity`.
 
-An ending without `parts` lets the music fade out from where it is: `{ "on": "end", "buckets": [1, 1], "ring": 2.5 }`.
+An ending without `parts` lets the music fade out from where it is: `{ "on": "end", "intensity": [0, 60], "ring": 2.5 }`.
 
 Pick pieces that sound final, such as the last chord of the song.
 
 ## More tracks
 
 A song can have versions of itself that play in time with the main track, for example one without drums and bass. SweatKVK can switch
-between them on any bar line without a jump, so this is the easiest way to get a calmer bucket.
+between them on any bar line without a jump, so this is the easiest way to get something calmer.
 
 ```jsonc
 "tracks": {
@@ -189,12 +187,12 @@ between them on any bar line without a jump, so this is the easiest way to get a
   "quiet": { "file": "audio/quiet.mp3" }
 },
 "alternatives": [
-  { "track": "quiet", "from": 0, "to": 16, "bucket": 1 }
+  { "track": "quiet", "name": "Quiet verse", "from": 0, "to": 16, "intensity": [0, 30] }
 ]
 ```
 
-Each alternative says from which bar line to which one the other track can be used, and in which bucket it is there. The
-main track always has to be called `main`, and there can be 4 tracks.
+Each alternative says from which bar line to which one the other track can be used, and which intensities it fits there. The verse on the
+main track would then get `[30, 60]`. The main track always has to be called `main`, and there can be 4 tracks.
 
 **`skip`**: an mp3 often begins with a tiny bit of silence that wasn't in the original, usually 1105 or 1729 samples. If your beats
 were measured in the original, give that number: `{ "file": "audio/song.mp3", "skip": 1105 }`. If you measured them in the mp3
@@ -202,7 +200,7 @@ itself, or use a wav, leave it out.
 
 ## About the song
 
-`artist`, `author` (who made this file) and `version` (of this file) are optional texts. `format` is always 2, and only
+`artist`, `author` (who made this file) and `version` (of this file) are optional texts. `format` is always 3, and only
 changes when a new version of SweatKVK needs different files.
 
 ## Trying it out
@@ -218,7 +216,7 @@ with its time in the run and in the song, so you can find the ones that sounded 
 | Beats | 5000 |
 | Parts, alternatives | 500 each |
 | Jumps | 300 |
-| Buckets, starts, endings | 50 each |
+| Starts, endings | 50 each |
 | `song.json` | 2 MB |
 | An mp3 | 200 MB |
 | Texts | 100 characters |

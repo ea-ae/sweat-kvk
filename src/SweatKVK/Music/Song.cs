@@ -5,13 +5,17 @@ using System.Text.RegularExpressions;
 
 namespace SweatKVK.Music;
 
-/// <summary>How intense something is. A song has as many of them as it wants, from calm to intense.</summary>
-public class Bucket
+/// <summary>A stretch of the song on one of its tracks, and how intense it is.</summary>
+public abstract class Place
 {
-    /// <summary>The intensity from 0 to 100 at which it begins. It lasts until the next one.</summary>
     public required double From { get; set; }
     /// <summary>Only for people and the log.</summary>
     public string Name { get; set; } = "";
+    /// <summary>The lowest and the highest wanted intensity that it fits, from 0 to 100. If the second is 100, nothing is too much for it.</summary>
+    public required double[] Intensity { get; set; }
+    /// <summary>Also how hot it is: with less wanted than this it is too hot.</summary>
+    [JsonIgnore] public double Least => Intensity[0];
+    [JsonIgnore] public double Most => Intensity[1];
 }
 
 public class Track
@@ -23,13 +27,8 @@ public class Track
 }
 
 /// <summary>A part of the song. It lasts until the next one.</summary>
-public class Part
+public class Part : Place
 {
-    public required double From { get; set; }
-    /// <summary>Only for people.</summary>
-    public string Name { get; set; } = "";
-    /// <summary>Its number, counted from 1.</summary>
-    public required int Bucket { get; set; }
     /// <summary>For a part that is meant for the end of a run: the bar line in it that should land there.</summary>
     public double? Peak { get; set; }
     /// <summary>No ending fits here.</summary>
@@ -38,13 +37,11 @@ public class Part
     public int[]? EndBars { get; set; }
 }
 
-/// <summary>The same place on another track, which makes it another bucket.</summary>
-public class Alternative
+/// <summary>The same place on another track, where it is more or less intense.</summary>
+public class Alternative : Place
 {
     public required string Track { get; set; }
-    public required double From { get; set; }
     public required double To { get; set; }
-    public required int Bucket { get; set; }
     [JsonIgnore] public int FromBeat { get; internal set; }
     [JsonIgnore] public int ToBeat { get; internal set; }
 }
@@ -90,8 +87,8 @@ public class Restart
 {
     /// <summary>Where the song goes on. They take turns.</summary>
     public required double[] At { get; set; }
-    /// <summary>Below this bucket it just plays on.</summary>
-    public required int From { get; set; }
+    /// <summary>Where the song is calmer than this it just plays on.</summary>
+    public required double From { get; set; }
     [JsonIgnore] public int[] Beats { get; internal set; } = Array.Empty<int>();
 }
 
@@ -100,15 +97,15 @@ public enum EndingOn { End, Best, Restart }
 public class Ending
 {
     public required EndingOn On { get; set; }
-    /// <summary>The first and the last bucket that it is for. All if null.</summary>
-    public int[]? Buckets { get; set; }
+    /// <summary>It is for places that fit from an intensity in this range on, without its end unless that is 100. For all if null.</summary>
+    public double[]? Intensity { get; set; }
     /// <summary>Ranges of the song in seconds, one right after the other. Without any, the last chord rings out from where the song was.</summary>
     public double[][] Parts { get; set; } = Array.Empty<double[]>();
     /// <summary>For how many seconds the last sound rings out.</summary>
     public double Ring { get; set; }
     public double Volume { get; set; } = 1;
 
-    public bool Fits(EndingOn on, int bucket) => On == on && (Buckets == null || bucket >= Buckets[0] && bucket <= Buckets[1]);
+    public bool Fits(EndingOn on, Place place) => On == on && (Intensity == null || place.Least >= Intensity[0] && (place.Least < Intensity[1] || Intensity[1] == 100));
 }
 
 public class Limits
@@ -124,7 +121,7 @@ public class Song
 {
     public const string Main = "main";
     /// <summary>Of song.json. Goes up with every change that makes songs from before unreadable, or new ones unreadable for apps from before.</summary>
-    const int Newest = 2;
+    const int Newest = 3;
     const double Longest = 2400; // seconds
     // Far more than a song needs. A file could otherwise take up any amount of time while a game runs.
     const int MostBeats = 5000, MostParts = 500, MostJumps = 300, MostTracks = 4, MostPlaces = 50, MostText = 100;
@@ -156,8 +153,6 @@ public class Song
     /// <summary>When every beat comes, and the end of the last bar.</summary>
     public required List<double> Beats { get; set; }
     public required Dictionary<string, Track> Tracks { get; set; }
-    /// <summary>From calm to intense.</summary>
-    public required List<Bucket> Buckets { get; set; }
     public required List<Part> Parts { get; set; }
     public List<Alternative> Alternatives { get; set; } = new();
     public required List<Jump> Jumps { get; set; }
@@ -172,7 +167,8 @@ public class Song
 
     // Worked out from the above, for each beat
     double[] _leave = Array.Empty<double>(), _land = Array.Empty<double>();
-    int[] _bucket = Array.Empty<int>(), _peak = Array.Empty<int>();
+    Part[] _part = Array.Empty<Part>();
+    int[] _peak = Array.Empty<int>();
     bool[] _ends = Array.Empty<bool>();
 
     [JsonIgnore] public int LeaveBeat { get; private set; }
@@ -181,25 +177,11 @@ public class Song
     public double LeaveAt(int beat) => _leave[beat];
     public double LandAt(int beat) => _land[beat];
     /// <summary>Of the main track.</summary>
-    public int BucketAt(int beat) => _bucket[beat];
+    public Part PartAt(int beat) => _part[beat];
     /// <summary>The beat of the peak, in a part for the end, or -1 elsewhere.</summary>
     public int PeakOf(int beat) => _peak[beat];
     /// <summary>Whether an ending fits there.</summary>
     public bool EndsAt(int beat) => _ends[beat];
-
-    /// <summary>The bucket that an intensity belongs to, counted from 1.</summary>
-    public int BucketOf(double intensity)
-    {
-        int bucket = 1;
-        while (bucket < Buckets.Count && intensity >= Buckets[bucket].From) bucket++;
-        return bucket;
-    }
-
-    /// <summary>Where a bucket ends, which is where the next one begins.</summary>
-    public double EndOf(int bucket) => bucket < Buckets.Count ? Buckets[bucket].From : 100;
-
-    /// <summary>How far an intensity is outside of a bucket, or 0 within it. Nothing is too much for the hottest one.</summary>
-    public double Distance(int bucket, double intensity) => Math.Max(0, Math.Max(Buckets[bucket - 1].From - intensity, bucket < Buckets.Count ? intensity - EndOf(bucket) : 0));
 
     /// <summary>Which beat comes at a time, counted from 0, or -1 if none does.</summary>
     public int BeatAt(double time)
@@ -261,7 +243,6 @@ public class Song
         CheckBeats();
         CheckTracks();
         LeaveBeat = CheckBeat("leave", Leave);
-        CheckBuckets();
         CheckParts();
         CheckAlternatives();
         CheckExact();
@@ -309,27 +290,20 @@ public class Song
         }
     }
 
-    void CheckBuckets()
-    {
-        Require(Buckets.Count > 0, "buckets", "there are none");
-        CheckCount("buckets", Buckets.Count, MostPlaces);
-        for (int i = 0; i < Buckets.Count; i++)
-        {
-            var (bucket, place) = (Buckets[i], $"buckets[{i}]");
-            Require(bucket != null, place, "is empty");
-            if (i == 0) Require(bucket.From == 0, $"{place}.from", "the first one has to begin at 0");
-            else Require(bucket.From > Buckets[i - 1].From && bucket.From < 100, $"{place}.from", "has to be above the one before it and below 100");
-            CheckText($"{place}.name", bucket.Name);
-        }
-    }
+    static void CheckIntensity(string place, double[] range) =>
+        Require(range.Length == 2 && Within(range[0], 0, 100) && Within(range[1], range[0], 100), $"{place}.intensity", "has to be the lowest and the highest one, from 0 to 100");
 
-    void CheckBucket(string place, int bucket) => Require(bucket >= 1 && bucket <= Buckets.Count, place, $"has to be from 1 to {Buckets.Count}");
+    static void CheckPlace(string place, Place it)
+    {
+        CheckText($"{place}.name", it.Name);
+        CheckIntensity(place, it.Intensity);
+    }
 
     void CheckParts()
     {
         Require(Parts.Count > 0, "parts", "there are none");
         CheckCount("parts", Parts.Count, MostParts);
-        (_bucket, _peak, _ends) = (new int[Beats.Count], new int[Beats.Count], new bool[Beats.Count]);
+        (_part, _peak, _ends) = (new Part[Beats.Count], new int[Beats.Count], new bool[Beats.Count]);
         Array.Fill(_peak, -1);
         for (int i = 0; i < Parts.Count; i++)
         {
@@ -338,7 +312,7 @@ public class Song
             if (i == 0) Require(Within(part.From, 0, Beats[0] + 0.005), $"{place}.from", "the first part has to start at the first beat or before it");
             else CheckBarLine($"{place}.from", part.From);
             Require(i == 0 || part.From > Parts[i - 1].From, $"{place}.from", "has to be after the part before it");
-            CheckBucket($"{place}.bucket", part.Bucket);
+            CheckPlace(place, part);
             Require(part.EndBars == null || part.EndBars.Length >= 1 && part.EndBars.Length <= BarsPerRound && part.EndBars.All(b => b >= 1 && b <= BarsPerRound),
                 $"{place}.endBars", $"has to be bars of the round, from 1 to {BarsPerRound}. For none there is noEnd");
         }
@@ -346,7 +320,7 @@ public class Song
         {
             while (i + 1 < Parts.Count && Parts[i + 1].From <= Beats[beat] + 0.005) i++;
             var part = Parts[i];
-            _bucket[beat] = part.Bucket;
+            _part[beat] = part;
             // Where the song has to be left, it can always end too.
             _ends[beat] = beat % BeatsPerBar == 0 && !part.NoEnd
                 && (beat >= LeaveBeat || part.EndBars == null || part.EndBars.Contains(beat / BeatsPerBar % BarsPerRound + 1));
@@ -364,7 +338,7 @@ public class Song
             (part.FromBeat, part.ToBeat) = (CheckBarLine($"{place}.from", part.From), CheckBarLine($"{place}.to", part.To));
             Require(part.FromBeat < part.ToBeat, place, "has to end after it starts");
             Require(!Alternatives.Take(i).Any(a => a.Track == part.Track && a.FromBeat < part.ToBeat && part.FromBeat < a.ToBeat), place, "there is another one at that place on that track");
-            CheckBucket($"{place}.bucket", part.Bucket);
+            CheckPlace(place, part);
         }
     }
 
@@ -426,7 +400,7 @@ public class Song
         {
             var (start, place) = (Starts[i], $"starts[{i}]");
             Require(start != null, place, "is empty");
-            start.Beat = CheckPlace($"{place}.at", CheckBeat($"{place}.at", start.At));
+            start.Beat = CheckFree($"{place}.at", CheckBeat($"{place}.at", start.At));
             Require(start.Track == Main || Alternatives.Any(a => a.Track == start.Track && start.Beat >= a.FromBeat && start.Beat < a.ToBeat),
                 $"{place}.track", "there is no alternative on that track at that place");
             Require(start.Until == null || Within(start.Until.Value, 0, Longest), $"{place}.until", $"has to be from 0 to {Longest}");
@@ -435,12 +409,12 @@ public class Song
         if (Restart == null) return;
         Require(Restart.At.Length > 0, "restart.at", "there are none");
         CheckCount("restart.at", Restart.At.Length, MostPlaces);
-        CheckBucket("restart.from", Restart.From);
-        Restart.Beats = Restart.At.Select((at, i) => CheckPlace($"restart.at[{i}]", CheckBarLine($"restart.at[{i}]", at))).ToArray();
+        Require(Within(Restart.From, 0, 100), "restart.from", "has to be from 0 to 100");
+        Restart.Beats = Restart.At.Select((at, i) => CheckFree($"restart.at[{i}]", CheckBarLine($"restart.at[{i}]", at))).ToArray();
     }
 
     /// <summary>Where the song can begin at any time.</summary>
-    int CheckPlace(string place, int beat)
+    int CheckFree(string place, int beat)
     {
         CheckBeforeLeave(place, beat);
         Require(_peak[beat] < 0, place, "can't be in a part for the end");
@@ -460,14 +434,13 @@ public class Song
         {
             var (ending, place) = (Endings[i], $"endings[{i}]");
             Require(ending != null, place, "is empty");
-            Require(ending.Buckets == null || ending.Buckets is [>= 1, _] && ending.Buckets[0] <= ending.Buckets[1] && ending.Buckets[1] <= Buckets.Count, $"{place}.buckets",
-                $"has to be the first and the last bucket, from 1 to {Buckets.Count}");
+            if (ending.Intensity != null) CheckIntensity(place, ending.Intensity);
             CheckCount($"{place}.parts", ending.Parts.Length, MostPlaces);
             Require(ending.Parts.All(p => p is { Length: 2 } && p[0] >= 0 && p[0] < p[1] && p[1] <= Length), $"{place}.parts", "each has to be a from and a to within the song");
             Require(Within(ending.Ring, 0, 60), $"{place}.ring", "has to be from 0 to 60");
             Require(Within(ending.Volume, 0, 4), $"{place}.volume", "has to be from 0 to 4");
         }
-        Require(Endings.Any(e => e.On == EndingOn.End && e.Buckets == null), "endings", "there has to be one on \"end\" without buckets");
+        Require(Endings.Any(e => e.On == EndingOn.End && e.Intensity == null), "endings", "there has to be one on \"end\" without intensity");
     }
 
     int CheckBeat(string place, double time)

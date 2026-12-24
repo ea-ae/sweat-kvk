@@ -9,16 +9,15 @@ public class SongFileTests
     // 16 bars of 2 seconds: calm, then loud from 16 on.
     internal const string Text = """
         { // a comment
-          "format": 2, "title": "Test", "length": 33, "beatsPerBar": 4, "barsPerRound": 4,
+          "format": 3, "title": "Test", "length": 33, "beatsPerBar": 4, "barsPerRound": 4,
           "beats": [BEATS],
           "tracks": { "main": { "file": "audio/song.wav" }, "quiet": { "file": "audio/quiet.wav" } },
-          "buckets": [{ "from": 0, "name": "Calm" }, { "from": 40 }, { "from": 80.5 }],
-          "parts": [{ "from": 0, "bucket": 2 }, { "from": 16, "bucket": 3, "peak": 20, "endBars": [1, 3] }],
-          "alternatives": [{ "track": "quiet", "from": 0, "to": 16, "bucket": 1 }],
+          "parts": [{ "from": 0, "name": "Calm", "intensity": [40, 80.5] }, { "from": 16, "intensity": [80.5, 100], "peak": 20, "endBars": [1, 3] }],
+          "alternatives": [{ "track": "quiet", "from": 0, "to": 16, "intensity": [0, 40] }],
           "jumps": [{ "from": 30, "to": 18, "leave": 29.99, "land": 18.01, "gain": 0.5 }, { "from": 14, "to": 2 }],
           "exact": [[2, 2.01, 2.02], [30, 30.03, 30.04]],
           "starts": [{ "at": 2 }],
-          "endings": [{ "on": "end", "buckets": [1, 1], "ring": 2.5 }, { "on": "end", "parts": [[31, 32.5]] }],
+          "endings": [{ "on": "end", "intensity": [0, 40], "ring": 2.5 }, { "on": "end", "parts": [[31, 32.5]] }],
           "leave": 30, // and a trailing comma
         }
         """;
@@ -36,19 +35,20 @@ public class SongFileTests
         Assert.Equal((29.99, 18.01), (song.Jumps[0].LeaveAt, song.Jumps[0].LandAt)); // its own places come first
         Assert.Equal((14, 2.02), (song.Jumps[1].LeaveAt, song.Jumps[1].LandAt));     // then those of the beat
         Assert.Equal(6, song.Limits.BeatsBetweenJumps);
-        Assert.Equal(new[] { 2, 2, 3, 3 }, new[] { 0, 31, 32, 63 }.Select(song.BucketAt));
-        Assert.Equal(new[] { 1, 2, 2, 3 }, new[] { 39.9, 40, 80, 81 }.Select(song.BucketOf));
+        Assert.Equal(new[] { 40, 40, 80.5, 80.5 }, new[] { 0, 31, 32, 63 }.Select(b => song.PartAt(b).Least));
+        Assert.Equal((0, 40.0, "Calm"), (song.Alternatives[0].Least, song.Alternatives[0].Most, song.Parts[0].Name));
+        Assert.Equal(new[] { "ring", "parts", "parts" }, new Place[] { song.Alternatives[0], song.Parts[0], song.Parts[1] }.Select(p => song.Endings.Find(e => e.Fits(EndingOn.End, p))!.Parts.Length == 0 ? "ring" : "parts"));
         Assert.Equal(new[] { -1, 40, 40 }, new[] { 31, 32, 63 }.Select(song.PeakOf));
         Assert.Equal(new[] { 32, 40, 48, 56, 60 }, Enumerable.Range(32, 29).Where(song.EndsAt)); // bars 1 and 3, and where it has to leave
     }
 
     [Theory]
-    [InlineData("\"format\": 2", "\"format\": 3, \"new\": true", "This song needs a newer version of SweatKVK")]
-    [InlineData("\"format\": 2", "\"format\": 1, \"levels\": 5", "This song was made for an older version of SweatKVK. Ask its author for a new one")]
-    [InlineData("\"format\": 2,", "", "format: is missing")]
-    [InlineData("\"format\": 2", "\"format\": 0", "format: has to be 2")]
-    [InlineData("\"format\": 2", "\"format\": 2, \"license\": \"\"", "license, line 2: unknown field")]
-    [InlineData("\"format\": 2", "\"format\": 2, \"$type\": \"System.Object\"", "unknown field")]
+    [InlineData("\"format\": 3", "\"format\": 4, \"new\": true", "This song needs a newer version of SweatKVK")]
+    [InlineData("\"format\": 3", "\"format\": 2, \"buckets\": 5", "This song was made for an older version of SweatKVK. Ask its author for a new one")]
+    [InlineData("\"format\": 3,", "", "format: is missing")]
+    [InlineData("\"format\": 3", "\"format\": 0", "format: has to be 3")]
+    [InlineData("\"format\": 3", "\"format\": 3, \"license\": \"\"", "license, line 2: unknown field")]
+    [InlineData("\"format\": 3", "\"format\": 3, \"$type\": \"System.Object\"", "unknown field")]
     [InlineData("\"title\": \"Test\"", "\"title\": \" \"", "title: is missing")]
     [InlineData("\"title\": \"Test\", ", "", "title is missing")]
     [InlineData("\"title\": \"Test\"", "\"title\": \"a\\nb\"", "title: can only have normal characters")]
@@ -66,38 +66,35 @@ public class SongFileTests
     [InlineData("audio/quiet.wav", "/audio/quiet.wav", "tracks.quiet.file: ")]
     [InlineData("audio/quiet.wav", "audio/quiet.exe", "tracks.quiet.file: ")]
     [InlineData("audio/quiet.wav", "audio/quiet.exe\\n.wav", "tracks.quiet.file: ")]
-    [InlineData("{ \"from\": 0, \"bucket\": 2 }", "{ \"from\": 1, \"bucket\": 2 }", "parts[0].from: ")]
-    [InlineData("{ \"from\": 0, \"bucket\": 2 }", "null", "parts[0]: is empty")]
-    [InlineData("\"from\": 16, \"bucket\"", "\"from\": 16.5, \"bucket\"", "parts[1].from: has to be the first beat of a bar")]
-    [InlineData("\"from\": 16, \"bucket\"", "\"from\": 16.2, \"bucket\"", "parts[1].from: there is no beat at that time")]
-    [InlineData("\"bucket\": 3", "\"bucket\": 4", "parts[1].bucket: has to be from 1 to 3")]
-    [InlineData("\"bucket\": 3", "\"bucket\": 0", "parts[1].bucket: ")]
-    [InlineData("\"bucket\": 3", "\"bucket\": 2.5", "parts[1].bucket, line 6: not a possible value")]
-    [InlineData("\"bucket\": 3", "\"bucket\": \"3\"", "parts[1].bucket, line 6: not a possible value")]
-    [InlineData("\"bucket\": 3", "\"level\": 3", "parts[1].level, line 6: unknown field")]
-    [InlineData("\"bucket\": 3, ", "", "parts[1], line 6: bucket is missing")]
-    [InlineData("\"bucket\": 1", "\"bucket\": 4", "alternatives[0].bucket: ")]
-    [InlineData("{ \"from\": 0, \"name\": \"Calm\" }, ", "", "buckets[0].from: the first one has to begin at 0")]
-    [InlineData("{ \"from\": 40 }", "{ \"from\": 0 }", "buckets[1].from: ")]
-    [InlineData("80.5", "39", "buckets[2].from: ")]
-    [InlineData("80.5", "100", "buckets[2].from: ")]
-    [InlineData("{ \"from\": 40 }", "null", "buckets[1]: is empty")]
-    [InlineData("\"Calm\"", "\"Ca\\nlm\"", "buckets[0].name: can only have normal characters")]
+    [InlineData("\"from\": 0, \"name\"", "\"from\": 1, \"name\"", "parts[0].from: ")]
+    [InlineData("{ \"from\": 0, \"name\": \"Calm\", \"intensity\": [40, 80.5] }", "null", "parts[0]: is empty")]
+    [InlineData("\"from\": 16, \"intensity\"", "\"from\": 16.5, \"intensity\"", "parts[1].from: has to be the first beat of a bar")]
+    [InlineData("\"from\": 16, \"intensity\"", "\"from\": 16.2, \"intensity\"", "parts[1].from: there is no beat at that time")]
+    [InlineData("[80.5, 100]", "[80.5, 101]", "parts[1].intensity: has to be the lowest and the highest one, from 0 to 100")]
+    [InlineData("[80.5, 100]", "[-1, 100]", "parts[1].intensity: ")]
+    [InlineData("[80.5, 100]", "[80.5, 80]", "parts[1].intensity: ")]
+    [InlineData("[80.5, 100]", "[80.5]", "parts[1].intensity: ")]
+    [InlineData("[80.5, 100]", "null", "parts[1]")]
+    [InlineData("[80.5, 100]", "80.5", "parts[1].intensity, line 5: not a possible value")]
+    [InlineData("\"intensity\": [80.5, 100]", "\"bucket\": 3", "parts[1].bucket, line 5: unknown field")]
+    [InlineData("\"intensity\": [80.5, 100], ", "", "parts[1], line 5: intensity is missing")]
+    [InlineData("\"to\": 16, \"intensity\": [0, 40]", "\"to\": 16, \"intensity\": [50, 40]", "alternatives[0].intensity: ")]
+    [InlineData("\"Calm\"", "\"Ca\\nlm\"", "parts[0].name: can only have normal characters")]
     [InlineData("\"peak\": 20", "\"peak\": 16", "parts[1].peak: has to be within the part")]
     [InlineData("\"peak\": 20", "\"peak\": 14", "parts[1].peak: has to be within the part")]
     [InlineData("\"peak\": 20", "\"peak\": 20.5", "parts[1].peak: has to be the first beat of a bar")]
     [InlineData("\"peak\": 20", "\"peak\": 30", "parts[1].peak: has to be before leave")]
     [InlineData("{ \"at\": 2 }", "{ \"at\": 18 }", "starts[0].at: can't be in a part for the end")]
-    [InlineData("\"starts\"", "\"restart\": { \"at\": [2], \"from\": 4 }, \"starts\"", "restart.from: ")]
+    [InlineData("\"starts\"", "\"restart\": { \"at\": [2], \"from\": 101 }, \"starts\"", "restart.from: ")]
     [InlineData("\"starts\"", "\"restart\": { \"at\": [18], \"from\": 3 }, \"starts\"", "restart.at[0]: can't be in a part for the end")]
-    [InlineData("\"buckets\": [1, 1]", "\"buckets\": [1, 4]", "endings[0].buckets: ")]
-    [InlineData("\"buckets\": [1, 1]", "\"buckets\": [2, 1]", "endings[0].buckets: ")]
+    [InlineData("\"end\", \"intensity\": [0, 40]", "\"end\", \"intensity\": [0, 400]", "endings[0].intensity: ")]
+    [InlineData("\"end\", \"intensity\": [0, 40]", "\"end\", \"intensity\": [2, 1]", "endings[0].intensity: ")]
     [InlineData("\"endBars\": [1, 3]", "\"endBars\": [5]", "parts[1].endBars: ")]
     [InlineData("\"track\": \"quiet\"", "\"track\": \"main\"", "alternatives[0].track: ")]
-    [InlineData("\"to\": 16, \"bucket\": 1", "\"to\": 0, \"bucket\": 1", "alternatives[0]: has to end after it starts")]
+    [InlineData("\"to\": 16, \"intensity\"", "\"to\": 0, \"intensity\"", "alternatives[0]: has to end after it starts")]
     [InlineData("\"from\": 14, \"to\": 2", "\"from\": 14, \"to\": 2.5", "jumps[1]: has to land on the same beat of another bar")]
-    [InlineData("\"from\": 14, \"to\": 2", "\"from\": 14", "jumps[1], line 8: to is missing")]
-    [InlineData("\"from\": 14, \"to\": 2", "\"from\": 14, \"to\": 2, \"raiting\": 5", "jumps[1].raiting, line 8: unknown field")]
+    [InlineData("\"from\": 14, \"to\": 2", "\"from\": 14", "jumps[1], line 7: to is missing")]
+    [InlineData("\"from\": 14, \"to\": 2", "\"from\": 14, \"to\": 2, \"raiting\": 5", "jumps[1].raiting, line 7: unknown field")]
     [InlineData("\"from\": 14, \"to\": 2", "\"from\": 14, \"to\": 2, \"rating\": 101", "jumps[1].rating: ")]
     [InlineData("\"from\": 14, \"to\": 2", "\"from\": 14, \"to\": 2, \"most\": 0", "jumps[1].most: ")]
     [InlineData("\"leave\": 29.99", "\"leave\": 28", "jumps[0].leave: has to be within 0.25 seconds of its beat")]
@@ -107,33 +104,33 @@ public class SongFileTests
     [InlineData("{ \"at\": 2 }", "{ \"at\": 2, \"track\": \"other\" }", "starts[0].track: ")]
     [InlineData("{ \"at\": 2 }", "{ \"at\": 31 }", "starts[0].at: has to be before leave")]
     [InlineData("\"starts\"", "\"restart\": { \"at\": [], \"from\": 3 }, \"starts\"", "restart.at: there are none")]
-    [InlineData("{ \"on\": \"end\", \"parts\"", "{ \"on\": \"best\", \"parts\"", "endings: there has to be one on \"end\" without buckets")]
-    [InlineData("{ \"on\": \"end\", \"parts\"", "{ \"on\": \"win\", \"parts\"", "endings[1].on, line 11: not a possible value")]
+    [InlineData("{ \"on\": \"end\", \"parts\"", "{ \"on\": \"best\", \"parts\"", "endings: there has to be one on \"end\" without intensity")]
+    [InlineData("{ \"on\": \"end\", \"parts\"", "{ \"on\": \"win\", \"parts\"", "endings[1].on, line 10: not a possible value")]
     [InlineData("[[31, 32.5]]", "[[31, 40]]", "endings[1].parts: ")]
     [InlineData("\"leave\": 30,", "\"leave\": 28,", "leave: no jump goes back from there")]
     [InlineData("\"leave\": 30,", "\"leave\": 30, \"leave\": 30,", "leave")]
     [InlineData("\"leave\": 30,", "\"leave\": 30, \"limits\": { \"beatsBetweenJumps\": 17 }", "limits.beatsBetweenJumps: ")]
-    [InlineData("\"leave\": 30,", "\"leave\": 30, \"peak\": 20,", "peak, line 12: unknown field")]
+    [InlineData("\"leave\": 30,", "\"leave\": 30, \"peak\": 20,", "peak, line 11: unknown field")]
     public void Mistakes_are_refused_with_their_place(string from, string to, string problem) => Assert.Contains(problem, Problem(from, to));
 
     [Theory]
     [InlineData("")]
     [InlineData("[]")]
     [InlineData("null")]
-    [InlineData("{ \"format\": 2")]
-    [InlineData("{ \"format\": 2 }")]
+    [InlineData("{ \"format\": 3")]
+    [InlineData("{ \"format\": 3 }")]
     public void What_is_no_song_is_refused(string json) => Assert.Throws<InvalidDataException>(() => Song.Parse(json));
 
     [Fact]
-    public void Nesting_without_end_is_refused() => Assert.Throws<InvalidDataException>(() => Song.Parse("{ \"format\": 2, \"title\": " + new string('[', 500_000)));
+    public void Nesting_without_end_is_refused() => Assert.Throws<InvalidDataException>(() => Song.Parse("{ \"format\": 3, \"title\": " + new string('[', 500_000)));
 
     [Fact]
     public void Nothing_can_be_there_too_often()
     {
         string Many(string what, int count) => string.Join(", ", Enumerable.Repeat(what, count));
         Assert.Contains("jumps: there can't be more", Problem("{ \"from\": 14, \"to\": 2 }", Many("{ \"from\": 14, \"to\": 2 }", 1000)));
-        Assert.Contains("parts: there can't be more", Problem("{ \"from\": 0, \"bucket\": 2 }", Many("{ \"from\": 0, \"bucket\": 2 }", 1000)));
-        Assert.Contains("alternatives: there can't be more", Problem("\"alternatives\": [", "\"alternatives\": [" + Many("{ \"track\": \"quiet\", \"from\": 0, \"to\": 16, \"bucket\": 1 }", 1000) + ","));
+        Assert.Contains("parts: there can't be more", Problem("{ \"from\": 16, \"intensity\"", Many("{ \"from\": 0, \"intensity\": [0, 100] }", 1000) + ", { \"from\": 16, \"intensity\""));
+        Assert.Contains("alternatives: there can't be more", Problem("\"alternatives\": [", "\"alternatives\": [" + Many("{ \"track\": \"quiet\", \"from\": 0, \"to\": 16, \"intensity\": [0, 40] }", 1000) + ","));
         Assert.Contains("starts: there can't be more", Problem("{ \"at\": 2 }", Many("{ \"at\": 2 }", 1000)));
         Assert.Contains("restart.at: there can't be more", Problem("\"starts\"", $"\"restart\": {{ \"at\": [{Many("2", 1000)}], \"from\": 4 }}, \"starts\""));
         Assert.Contains("endings: there can't be more", Problem("\"endings\": [", "\"endings\": [" + Many("{ \"on\": \"best\" }", 1000) + ","));
@@ -172,7 +169,7 @@ public class SongFileTests
     // With everything that there can be in one. The beats are shortened.
     const string Example = """
         {
-          "format": 2,
+          "format": 3,
           "title": "Example",
           "artist": "", "author": "", "version": "1", // optional. author made this file, version is that of the file
           "length": 65,
@@ -183,14 +180,13 @@ public class SongFileTests
             "main": { "file": "audio/song.mp3", "skip": 1105 },
             "quiet": { "file": "audio/quiet.mp3", "skip": 1105 }
           },
-          "buckets": [{ "from": 0, "name": "Quiet" }, { "from": 20, "name": "Calm" }, { "from": 60, "name": "Loud" }, { "from": 90, "name": "All out" }],
           "parts": [
-            { "from": 0, "name": "Verse", "bucket": 2 },
-            { "from": 16, "name": "Build-up", "bucket": 2, "noEnd": true },
-            { "from": 24, "name": "Chorus", "bucket": 3, "endBars": [1, 3] },
-            { "from": 40, "name": "Climax", "bucket": 4, "peak": 48 }
+            { "from": 0, "name": "Verse", "intensity": [20, 60] },
+            { "from": 16, "name": "Build-up", "intensity": [20, 60], "noEnd": true },
+            { "from": 24, "name": "Chorus", "intensity": [60, 90], "endBars": [1, 3] },
+            { "from": 40, "name": "Climax", "intensity": [90, 100], "peak": 48 }
           ],
-          "alternatives": [{ "track": "quiet", "from": 0, "to": 16, "bucket": 1 }],
+          "alternatives": [{ "track": "quiet", "name": "Quiet", "from": 0, "to": 16, "intensity": [0, 20] }],
           "jumps": [
             { "from": 14, "to": 2 },
             { "from": 8, "to": 24, "rating": 95, "leave": 7.98, "land": 24.01, "gain": 0.5 },
@@ -199,10 +195,10 @@ public class SongFileTests
           ],
           "exact": [[8, 7.99, 8.01]],
           "starts": [{ "at": 0, "track": "quiet", "until": 8 }, { "at": 4, "minRun": 120 }],
-          "restart": { "at": [4], "from": 3 },
+          "restart": { "at": [4], "from": 60 },
           "endings": [
             { "on": "best", "parts": [[56, 64]] },
-            { "on": "end", "buckets": [1, 1], "ring": 2.5 },
+            { "on": "end", "intensity": [0, 20], "ring": 2.5 },
             { "on": "end", "parts": [[60, 64]] },
             { "on": "restart", "parts": [[60, 62]], "ring": 1 }
           ],
@@ -233,14 +229,14 @@ public class SongFileTests
         // It gets up, down and up again.
         var music = new Follower(song, new Random(1));
         music.Start(0, null);
-        foreach (var (wanted, bucket, start) in new[] { (100, 2, 0), (10, 1, 60), (100, 2, 120) })
+        foreach (var (wanted, least, start) in new[] { (100, 60, 0), (10, 0, 60), (100, 60, 120) })
         {
             music.Wanted = wanted;
             bool heard = false;
             for (double now = start; now < start + 60; now += 0.125)
             {
                 music.Feed(now);
-                heard |= music.Heard == bucket;
+                heard |= music.Heard!.Least == least;
             }
             Assert.True(heard);
         }

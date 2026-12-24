@@ -9,9 +9,6 @@ public interface IMusic
     /// <summary>How intense the music should be, from 0 to 100, or more for more than a song can give, or null while that isn't known. It can change any time.</summary>
     double? Wanted { get; set; }
 
-    /// <summary>Whether the music may be a bit more intense than wanted, if nothing fits exactly.</summary>
-    bool MayExceed { get; set; }
-
     /// <summary>Starts out of silence. If the music plays already, it just goes on.</summary>
     /// <param name="length">Seconds that it will be needed for, or null if that isn't known.</param>
     void Start(double now, double? length);

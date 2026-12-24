@@ -19,8 +19,9 @@ sealed class SongMap
     readonly int _tracks, _apart, _last;
     readonly int[] _landing;           // of each beat: which place to land it is, or -1
     // Of each node
-    readonly int[] _beat, _track, _bucket, _next, _first;
-    readonly int[] _calmest;           // where the song has to be left: the calmest bucket that it can go to, and 0 elsewhere
+    readonly int[] _beat, _track, _fit, _next, _first; // the third: which of the ranges below it fits
+    readonly Place[] _place;
+    readonly double[] _calmest;        // where the song has to be left: how hot the calmest place is that it can go to, and NaN elsewhere
     readonly double[] _length, _fade;
     readonly double[] _ahead;          // what it costs to go on from there forever, without repetition
     readonly double[] _toEnd, _endIn;
@@ -30,10 +31,11 @@ sealed class SongMap
     readonly bool[] _enters;           // whether it leads into the part for the end
 
     readonly double[] _waits, _cuts;   // how many seconds each jump has to save, and what it costs now
-    double _wait;                      // what a second costs in the bucket that is heard now
-    readonly double[] _off, _offThen;  // what a second in each bucket costs, now and when it was worked out
+    double _wait;                      // what a second costs at the place that is heard now
+    readonly (double Least, double Most)[] _ranges; // of intensity, all that there are in the song, from calm to hot
+    readonly double[] _off, _offThen;  // what a second in each of them costs, now and when it was worked out
     double _endPart;                   // what it costs to get into the part for the end
-    int _most, _mostThen;              // the hottest bucket that it may go to
+    double _most, _mostThen;           // the hottest that it may go to
     bool _done;                        // whether that was worked out to the end
 
     public SongMap(Song song)
@@ -43,49 +45,51 @@ sealed class SongMap
         _tracks = Tracks.Length;
         Jumps = song.Jumps.Where(j => j.FromBeat <= _last && j.ToBeat < _last).DistinctBy(j => (j.FromBeat, j.ToBeat)).ToArray();
         (_waits, _cuts) = (Jumps.Select(j => Costs.Wait(j.Rating)).ToArray(), new double[Jumps.Length]);
-        (_off, _offThen) = (new double[song.Buckets.Count + 1], new double[song.Buckets.Count + 1]);
+        _ranges = song.Parts.Concat<Place>(song.Alternatives).Select(p => (p.Least, p.Most)).Distinct().Order().ToArray();
+        (_off, _offThen) = (new double[_ranges.Length], new double[_ranges.Length]);
         _landing = new int[_last + 1];
         Array.Fill(_landing, -1);
         int landings = 0;
         foreach (int beat in Jumps.Select(j => j.ToBeat).Concat(song.Restart?.Beats ?? Array.Empty<int>()).Distinct()) _landing[beat] = landings++;
 
         int count = (_last + 1 + landings * _apart) * _tracks;
-        (_beat, _track, _bucket, _next, _first, _calmest) = (new int[count], new int[count], new int[count], new int[count], new int[count + 1], new int[count]);
+        (_beat, _track, _fit, _next, _first, _place, _calmest) = (new int[count], new int[count], new int[count], new int[count], new int[count + 1], new Place[count], new double[count]);
+        Array.Fill(_calmest, double.NaN);
         (_length, _fade, _ahead, _toEnd, _endIn) = (new double[count], new double[count], new double[count], new double[count], new double[count]);
 
-        var buckets = new int[_last + 1, _tracks]; // 0 where the track has nothing
-        for (int beat = 0; beat <= _last; beat++) buckets[beat, 0] = song.BucketAt(beat);
+        var places = new Place?[_last + 1, _tracks]; // null where the track has nothing
+        for (int beat = 0; beat <= _last; beat++) places[beat, 0] = song.PartAt(beat);
         foreach (var part in song.Alternatives)
-            for (int beat = part.FromBeat; beat < Math.Min(part.ToBeat, _last); beat++) buckets[beat, Array.IndexOf(Tracks, part.Track)] = part.Bucket;
+            for (int beat = part.FromBeat; beat < Math.Min(part.ToBeat, _last); beat++) places[beat, Array.IndexOf(Tracks, part.Track)] = part;
 
         var from = Enumerable.Range(0, Jumps.Length).ToLookup(j => Jumps[j].FromBeat);
         var (targets, jumps, enters, all) = (new List<int>(), new List<int>(), new List<bool>(), new List<int>());
         void Add(int node, int beat, int track, int since, int land)
         {
             _first[node] = targets.Count;
-            if (beat > _last || buckets[beat, track] == 0) return;
+            if (beat > _last || places[beat, track] is not { } place) return;
             all.Add(node);
-            (_beat[node], _track[node], _bucket[node]) = (beat, track, buckets[beat, track]);
+            (_beat[node], _track[node], _place[node], _fit[node]) = (beat, track, place, Array.BinarySearch(_ranges, (place.Least, place.Most)));
             bool begins = song.PeakOf(beat) >= 0 && !(beat > 0 && song.PeakOf(beat - 1) >= 0);
             if (beat < _last)
             {
                 _length[node] = song.Beats[beat + 1] - song.Beats[beat];
                 _fade[node] = Math.Exp(-_length[node] / Costs.Foresight);
-                _next[node] = NodeAt(beat + 1, buckets[beat + 1, track] != 0 ? track : 0, since + 1, land);
+                _next[node] = NodeAt(beat + 1, places[beat + 1, track] != null ? track : 0, since + 1, land);
                 Option(node, -1, begins);
                 if (beat % song.BeatsPerBar == 0)
                     for (int other = 0; other < _tracks; other++)
-                        if (other != track && buckets[beat, other] != 0) Option(NodeAt(beat, other, since, land), -1, begins);
+                        if (other != track && places[beat, other] != null) Option(NodeAt(beat, other, since, land), -1, begins);
             }
             if (since < _apart && beat < _last) return;
-            int calmest = int.MaxValue;
+            double calmest = double.PositiveInfinity;
             foreach (int jump in from[beat])
                 for (int other = 0; other < _tracks; other++)
                 {
-                    int to = Jumps[jump].ToBeat, bucket = buckets[to, other];
-                    if (bucket == 0) continue;
+                    int to = Jumps[jump].ToBeat;
+                    if (places[to, other] is not { } there) continue;
                     Option(Landing(to, other), jump, song.PeakOf(to) >= 0 && song.PeakOf(beat) < 0);
-                    calmest = Math.Min(calmest, bucket);
+                    calmest = Math.Min(calmest, there.Least);
                 }
             if (beat == _last) _calmest[node] = calmest;
         }
@@ -120,7 +124,9 @@ sealed class SongMap
 
     public int BeatOf(int node) => _beat[node];
     public int TrackOf(int node) => _track[node];
-    public int BucketOf(int node) => _bucket[node];
+    public Place PlaceOf(int node) => _place[node];
+    /// <summary>A number that is the same for all places that fit the same intensities.</summary>
+    public int FitOf(int node) => _fit[node];
     public double LengthOf(int node) => _length[node];
     public double FadeOf(int node) => _fade[node];
     public int Next(int node) => _next[node];
@@ -139,12 +145,13 @@ sealed class SongMap
 
     // ---- What is allowed, and what it costs
 
-    /// <summary>What is never done, whatever it would save: a cut to a bucket that is too hot, unless the one heard before is hotter still or the song can't go on in any other way.</summary>
-    /// <param name="heard">The bucket heard before.</param>
+    /// <summary>What is never done, whatever it would save: a cut to a place that is too hot, unless the one heard before is hotter still or the song can't go on in any other way.</summary>
+    /// <param name="heard">What the place heard before fits.</param>
     public bool MayTake(int option, int node, int heard)
     {
-        int target = _target[option], bucket = _bucket[target];
-        return target == node || bucket <= _most || bucket < heard || bucket == _calmest[node];
+        int target = _target[option];
+        double hot = _ranges[_fit[target]].Least;
+        return target == node || hot <= _most || hot < _ranges[heard].Least || hot == _calmest[node];
     }
 
     /// <summary>Whether an option leads into the part for the end.</summary>
@@ -153,14 +160,14 @@ sealed class SongMap
     public bool IsPeak(int node) => _song.PeakOf(_beat[node]) == _beat[node];
 
     /// <summary>Whether playing on from one node to the next gets too hot.</summary>
-    public bool Rises(int bucket, int next) => _bucket[next] > bucket && _bucket[next] > _most;
+    public bool Rises(int fit, int next) => _ranges[_fit[next]].Least is var hot && hot > _ranges[fit].Least && hot > _most;
 
     /// <summary>What an option costs, without the way to it.</summary>
     public double CostOf(int option, int node) =>
-        (_jump[option] is >= 0 and var jump ? _cuts[jump] : _target[option] != node ? Costs.Switch : 0) + _off[_bucket[_target[option]]] * _length[_target[option]];
+        (_jump[option] is >= 0 and var jump ? _cuts[jump] : _target[option] != node ? Costs.Switch : 0) + _off[_fit[_target[option]]] * _length[_target[option]];
 
     /// <summary>What it costs to go on forever after a node was played, without repetition.</summary>
-    public double After(int node) => Rises(_bucket[node], _next[node]) ? Least(_next[node], Costs.Rise, _off) : _ahead[_next[node]];
+    public double After(int node) => Rises(_fit[node], _next[node]) ? Least(_next[node], Costs.Rise, _off) : _ahead[_next[node]];
 
     /// <param name="rise">What it costs to play on right here.</param>
     double Least(int node, double rise, double[] off)
@@ -169,25 +176,27 @@ sealed class SongMap
         int first = _first[node], end = _first[node + 1];
         for (int o = first; o < end; o++)
         {
-            if (end - first > 1 && !MayTake(o, node, _bucket[node])) continue;
+            if (end - first > 1 && !MayTake(o, node, _fit[node])) continue;
             int target = _target[o], jump = _jump[o], next = _next[target];
-            double cost = off[_bucket[target]] * _length[target] + (jump >= 0 ? _cuts[jump] : target != node ? Costs.Switch : rise) + (_enters[o] ? _endPart : 0);
-            least = Math.Min(least, cost + _fade[target] * (Rises(_bucket[target], next) ? Least(next, Costs.Rise, off) : _ahead[next]));
+            double cost = off[_fit[target]] * _length[target] + (jump >= 0 ? _cuts[jump] : target != node ? Costs.Switch : rise) + (_enters[o] ? _endPart : 0);
+            least = Math.Min(least, cost + _fade[target] * (Rises(_fit[target], next) ? Least(next, Costs.Rise, off) : _ahead[next]));
         }
         return least;
     }
 
     /// <summary>What is wanted from now on. Call it on each beat, as it may take more than one of them to work all of it out.</summary>
-    /// <param name="heard">The bucket that is heard now.</param>
+    /// <param name="heard">What the place that is heard now fits.</param>
     /// <param name="endPart">What it costs now to get into the part for the end.</param>
-    public void Aim(double wanted, bool mayExceed, int heard, double endPart)
+    public void Aim(double wanted, int heard, double endPart)
     {
-        _most = Math.Min(_song.Buckets.Count, _song.BucketOf(wanted) + (mayExceed ? 1 : 0));
+        _most = double.NegativeInfinity;
+        foreach (var (least, _) in _ranges) if (least <= wanted) _most = least; // from calm to hot
         bool changed = _most != _mostThen;
-        for (int b = 1; b < _off.Length; b++)
+        for (int i = 0; i < _off.Length; i++)
         {
-            _off[b] = Costs.Off(_song.Distance(b, wanted));
-            changed |= Math.Abs(_off[b] - _offThen[b]) > Math.Max(Noticeable, NoticeablePart * _offThen[b]);
+            var (least, most) = _ranges[i];
+            _off[i] = Costs.Off(Math.Max(0, Math.Max(least - wanted, most < 100 ? wanted - most : 0)));
+            changed |= Math.Abs(_off[i] - _offThen[i]) > Math.Max(Noticeable, NoticeablePart * _offThen[i]);
         }
         double wait = Math.Max(1, _off[heard]);
         if (changed || Math.Abs(wait - _wait) > NoticeablePart * _wait || Math.Abs(endPart - _endPart) > Math.Max(Noticeable, NoticeablePart * _endPart))

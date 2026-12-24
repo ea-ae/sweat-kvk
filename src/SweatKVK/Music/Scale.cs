@@ -7,13 +7,9 @@ namespace SweatKVK.Music;
 /// <param name="Gap">How far a typical run is below the best, in % of the best.</param>
 public record Scale(double Best, double Gap)
 {
-    /// <summary>Turned off, a typical run counts as <see cref="FixedGap"/> below the best in every scenario.</summary>
-    public static bool ByOwnRuns { get; } = true;
-
-    /// <summary>What the best counts as, in every scenario. The hottest bucket of a song should begin there.</summary>
+    /// <summary>What the best counts as, in every scenario. The hottest places of a song should fit from there on.</summary>
     public const double AtBest = 95;
     const double AtTypical = 40, Most = 150;
-    const double FixedGap = 7;
     const int Recent = 30;             // runs that count
     const int FewestRuns = 5;          // with fewer, only the assumed ones count
     const double AssumedRuns = 5;      // so that the first few don't decide everything. Around the typical run, or while that isn't known, with one in ten as good as the best
@@ -30,7 +26,6 @@ public record Scale(double Best, double Gap)
     public static Scale? From(IReadOnlyList<double> spms)
     {
         if (spms.Count == 0 || spms.Max() is not (> 0 and var best)) return null;
-        if (!ByOwnRuns) return new(best, FixedGap);
         var recent = spms.TakeLast(Recent).Where(s => s > 0).Select(s => Math.Log(s)).Order().ToArray();
         double assumed = Math.Log(best) - Slope(AssumedSpread) * Math.Log(9);
         if (spms.Count < FewestRuns || recent.Length < FewestRuns) return new(best, 100 * (1 - Math.Exp(assumed) / best)) { _runs = [], _assumed = assumed, _atBest = Math.Log(9) };
@@ -48,6 +43,7 @@ public record Scale(double Best, double Gap)
     /// <summary>Never goes down with more SPM.</summary>
     public double Intensity(double spm)
     {
+        if (Math.Abs(spm / Best - 1) < 1e-6) return AtBest; // as good as the best is never a bit less because of rounding
         if (_runs == null) return Math.Clamp(AtBest + 100 * (spm / Best - 1) * (AtBest - AtTypical) / Gap, 0, Most);
         if (!(spm > 0)) return 0;
         double odds = Odds(spm), toBest = (AtBest - AtTypical) / Math.Max(_atBest, LeastOdds);

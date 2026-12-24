@@ -18,6 +18,7 @@ public sealed class Follower : IMusic
     readonly int[] _turns, _restartTurns;    // when each place to start was used last
     readonly List<Instruction> _play = new();
     int _turn;
+    int _heard = -1;                         // the last beat, as a node
     int _node, _from, _row, _lastJump;       // the second: the beat where it began or landed last
     double _next, _cutAt, _began;
     double? _length;                         // of the run
@@ -39,10 +40,9 @@ public sealed class Follower : IMusic
     }
 
     public double? Wanted { get; set; }
-    public bool MayExceed { get; set; }
     public bool Playing { get; private set; }
-    /// <summary>The bucket of the last beat, counted from 1.</summary>
-    public int Heard { get; private set; }
+    /// <summary>Where the last beat was, or null before the first one.</summary>
+    public Place? Heard => _heard < 0 ? null : _map.PlaceOf(_heard);
 
     public void Start(double now, double? length)
     {
@@ -96,7 +96,7 @@ public sealed class Follower : IMusic
         return best;
     }
 
-    void Begin(int node) => (_node, _from, _silent, Heard, _stay) = (node, _map.BeatOf(node), true, _map.BucketOf(node), null);
+    void Begin(int node) => (_node, _from, _silent, _heard, _stay) = (node, _map.BeatOf(node), true, node, null);
 
     public void Lasts(double? length) => _length = length;
 
@@ -113,7 +113,7 @@ public sealed class Follower : IMusic
     {
         if (!Playing) return;
         if (_song.Restart == null) _end = null; // it just plays on
-        else if (_end != null || Heard >= _song.Restart.From) (_end, _again, _due) = (EndingOn.Restart, true, null);
+        else if (_end != null || Heard!.Least >= _song.Restart.From) (_end, _again, _due) = (EndingOn.Restart, true, null);
     }
 
     public void Pause(double now) => _pausedAt ??= now;
@@ -144,7 +144,7 @@ public sealed class Follower : IMusic
     void Beat()
     {
         Aim();
-        if (_again && Heard < _song.Restart!.From) (_end, _again) = (null, false); // calm by now, so it can just go on
+        if (_again && Heard!.Least < _song.Restart!.From) (_end, _again) = (null, false); // calm by now, so it can just go on
         if ((_end ?? (IsDue ? EndingOn.End : null)) is { } on && EndsHere())
         {
             End(on);
@@ -163,7 +163,7 @@ public sealed class Follower : IMusic
         }
         _ways.Play(beat, _next);
         double from = _song.Beats[beat], length = _map.LengthOf(node);
-        Heard = _map.BucketOf(node);
+        _heard = node;
         _play.Add(new PlayBeat(_next, from, _song.Beats[beat + 1], length, _map.Tracks[_map.TrackOf(node)], land, jump, Heard, _soft));
         _next += length;
         if (_silent) _next -= land - from; // it starts right there
@@ -174,7 +174,7 @@ public sealed class Follower : IMusic
     void End(EndingOn on)
     {
         int beat = _map.BeatOf(_node);
-        var ending = _song.Endings.Find(e => e.Fits(on, Heard)) ?? _song.Endings.Find(e => e.Fits(EndingOn.End, Heard))!;
+        var ending = _song.Endings.Find(e => e.Fits(on, Heard!)) ?? _song.Endings.Find(e => e.Fits(EndingOn.End, Heard!))!;
         _play.Add(new StopSong(_next, _song.LeaveAt(beat)));
         _next += _song.LeaveAt(beat) - _song.Beats[beat];
         _play.Add(new PlayEnding(_next, ending));
@@ -191,13 +191,13 @@ public sealed class Follower : IMusic
         Aim();
     }
 
-    /// <summary>Takes note of what is wanted now. Without anything it stays in the bucket that it is in.</summary>
+    /// <summary>Takes note of what is wanted now. Without anything it stays as intense as it is.</summary>
     void Aim()
     {
         if (Wanted != null) (_leaveTrack, _stay) = (null, null);
-        else _stay ??= (_song.Buckets[Heard - 1].From + _song.EndOf(Heard)) / 2;
+        else _stay ??= (Heard!.Least + Heard.Most) / 2;
         _wanted = Wanted ?? _stay!.Value;
-        _map.Aim(_wanted, MayExceed, Heard, Costs.EndPart((_next - Began) / Length, _wanted));
+        _map.Aim(_wanted, _map.FitOf(_heard), Costs.EndPart((_next - Began) / Length, _wanted));
     }
 
     int Choose()
@@ -210,7 +210,7 @@ public sealed class Follower : IMusic
             (_leaveTrack, _stay) = (null, null);
             return main;
         }
-        return _ways.Find(_node, _next, new(Heard, _from, _cutAt, _lastJump, _row), _wanted, _again ? null : _due, Began, Length); // a restart doesn't wait for the end of the new run
+        return _ways.Find(_node, _next, new(_map.FitOf(_heard), _from, _cutAt, _lastJump, _row), _wanted, _again ? null : _due, Began, Length); // a restart doesn't wait for the end of the new run
     }
 
     double Length => _length ?? Costs.UsualRun;

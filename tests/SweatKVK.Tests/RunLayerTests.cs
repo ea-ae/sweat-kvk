@@ -8,7 +8,6 @@ sealed class Heard : IMusic
     public double? Due { get; private set; }
     public double? Length { get; private set; }
     public double? Wanted { get; set; }
-    public bool MayExceed { get; set; }
     public void Start(double now, double? length)
     {
         Calls.Add("start");
@@ -41,19 +40,19 @@ public class RunLayerTests
         public double Wanted => Music.Wanted!.Value;
 
         /// <returns>What was wanted after each reading, and when.</returns>
-        public List<(double At, double Wanted, bool MayExceed)> Play(double until, Func<double, double?> spm)
+        public List<(double At, double Wanted)> Play(double until, Func<double, double?> spm)
         {
-            var wanted = new List<(double, double, bool)>();
+            var wanted = new List<(double, double)>();
             while (Now < until - 1e-9)
             {
                 Now += 0.125;
                 Layer.Feed(Now, spm(Now));
-                if (Music.Wanted is { } now) wanted.Add((Now, now, Music.MayExceed));
+                if (Music.Wanted is { } now) wanted.Add((Now, now));
             }
             return wanted;
         }
 
-        public List<(double At, double Wanted, bool MayExceed)> Play(double until, double? spm) => Play(until, _ => spm);
+        public List<(double At, double Wanted)> Play(double until, double? spm) => Play(until, _ => spm);
     }
 
     static double Raw(double spm) => Math.Clamp((spm / 10 - 81) * 5, 0, 150);
@@ -142,7 +141,7 @@ public class RunLayerTests
         var run = new Run();
         double spm = 950;
         var raw = new List<double>();
-        foreach (var (at, wanted, _) in run.Play(300, _ => { raw.Add(Raw(spm = Math.Clamp(spm + random.Next(-20, 21), 800, 1100))); return spm; }))
+        foreach (var (at, wanted) in run.Play(300, _ => { raw.Add(Raw(spm = Math.Clamp(spm + random.Next(-20, 21), 800, 1100))); return spm; }))
         {
             int i = (int)(at * 8) - 1;
             Assert.InRange(wanted, 0, raw.Skip(i - 8).Take(9).Max() + 1e-6); // apart from the second until it goes down
@@ -163,7 +162,7 @@ public class RunLayerTests
     {
         var run = new Run();
         run.Play(30, 1050);
-        foreach (var (at, wanted, _) in run.Play(45, t => 1050 - (t - 30) * 10).Where(w => w.At > 31.5)) Assert.Equal(Raw(1050 - (at - 31) * 10), wanted, 6);
+        foreach (var (at, wanted) in run.Play(45, t => 1050 - (t - 30) * 10).Where(w => w.At > 31.5)) Assert.Equal(Raw(1050 - (at - 31) * 10), wanted, 6);
     }
 
     [Fact]
@@ -214,29 +213,7 @@ public class RunLayerTests
     {
         var run = new Run(null);
         Assert.Equal(60, run.Wanted);
-        Assert.All(run.Play(30, 100).Concat(run.Play(60, 2000)), w => Assert.Equal((60, false), (w.Wanted, w.MayExceed)));
-    }
-
-    [Theory]
-    [InlineData(999, false)]
-    [InlineData(1000, true)]
-    [InlineData(1200, true)]
-    public void It_may_be_more_intense_from_the_best_on(double spm, bool may)
-    {
-        var run = new Run();
-        run.Play(30, spm);
-        Assert.Equal(may, run.Music.MayExceed);
-    }
-
-    [Fact]
-    public void It_may_not_be_more_intense_on_the_way_down_or_after_a_lucky_start()
-    {
-        var run = new Run();
-        Assert.All(run.Play(5, 2000), w => Assert.False(w.MayExceed));
-        Assert.True(run.Play(30, 1050)[^1].MayExceed);
-        Assert.All(run.Play(34, t => 1050 - (t - 30) * 10).Where(w => w.At > 31.125), w => Assert.False(w.MayExceed)); // 101% is still above the best
-        Assert.True(run.Play(37, 1010)[^1].MayExceed);
-        Assert.False(run.Play(37.125, 990)[^1].MayExceed); // below the best it is at once
+        Assert.All(run.Play(30, 100).Concat(run.Play(60, 2000)), w => Assert.Equal(60, w.Wanted));
     }
 
     [Fact]
@@ -267,7 +244,7 @@ public class RunLayerTests
         var run = new Run();
         run.Play(40, 1050);
         run.Layer.Restarted(40);
-        Assert.Equal((null, false), (run.Music.Wanted, run.Music.MayExceed));
+        Assert.Null(run.Music.Wanted);
         run.Layer.Started(40, new(1000, 11), 60);
         Assert.Null(run.Music.Wanted);
         Assert.InRange(run.Play(41, 1050)[^1].Wanted, 0, 5);

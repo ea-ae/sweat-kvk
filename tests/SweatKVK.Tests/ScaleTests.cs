@@ -31,6 +31,13 @@ public class ScaleTests
     }
 
     [Fact]
+    public void AsGoodAsTheBestIsNeverABitLess()
+    {
+        foreach (var scale in new[] { Of(1000, 0.1, 31), Scale.From(new[] { 1000.0 })! })
+            foreach (double off in new[] { -1e-9, 0, 1e-9 }) Assert.Equal(Scale.AtBest, scale.Intensity(scale.Best * (1 + off)));
+    }
+
+    [Fact]
     public void APercentBelowTheBestCountsMoreWhereRunsAreAlike()
     {
         Scale tight = Of(1000, 0.03, 31), wide = Of(1000, 0.25, 31);

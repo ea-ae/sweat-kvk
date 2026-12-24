@@ -10,8 +10,8 @@ public abstract record Instruction(double At);
 /// <param name="Track">The track to hear.</param>
 /// <param name="Land">The exact place where the beat starts.</param>
 /// <param name="Jump">The jump that led here, or null if the song just goes on or starts.</param>
-/// <param name="Bucket">How intense it is there: the number of its bucket, counted from 1.</param>
-public record PlayBeat(double At, double From, double To, double Length, string Track, double Land, Jump? Jump = null, int Bucket = 0, bool Soft = false) : Instruction(At);
+/// <param name="Place">What it belongs to.</param>
+public record PlayBeat(double At, double From, double To, double Length, string Track, double Land, Jump? Jump = null, Place? Place = null, bool Soft = false) : Instruction(At);
 
 /// <summary>Stop the song, in the middle of a bar if need be.</summary>
 /// <param name="Place">The exact place in the song.</param>

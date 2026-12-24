@@ -66,7 +66,7 @@ public class LiveMusicTests
         run.Known(null, null);
         Assert.Equal((null, null), (music.Due, music.Length));
         Play(35);
-        Assert.Equal((60, false), (music.Wanted, music.MayExceed));
+        Assert.Equal(60, music.Wanted);
         Assert.Equal(new[] { "start" }, music.Calls);
     }
 
@@ -80,11 +80,10 @@ public class LiveMusicTests
         void Play(double until) { for (; now < until; now += 0.125) run.Feed(now, 1444); }
         Play(20);
         Assert.InRange(music.Wanted!.Value, 100, 150);
-        Assert.True(music.MayExceed);
         run.Paused(20);
         run.Known(new(1520, 11), 50);
         Assert.Equal((60, 50), (music.Due, music.Length)); // the end is told again after the pause
-        Assert.Equal((null, false), (music.Wanted, music.MayExceed));
+        Assert.Null(music.Wanted);
         run.Resumed(30);
         Assert.Equal(60, music.Due);
         now = 30;
