@@ -103,13 +103,15 @@ sealed class SettingsDialog : SectionDialog
             note.Text = changed() ?? "";
             on.Checked = current().OverlayOn;
         };
+        var pace = new Toggle { Text = "PB pace", AutoSize = true, Checked = current().OverlayPace };
+        pace.CheckedChanged += (_, _) => current().OverlayPace = pace.Checked;
         var copied = Theme.Label("", Theme.Green);
         var copy = Theme.Button("Copy URL", () =>
         {
             try { Clipboard.SetText(Overlay.Address); copied.Text = "Copied"; }
             catch (System.Runtime.InteropServices.ExternalException) { copied.Text = ""; note.Text = "Clipboard in use by another program"; }
         });
-        Section("OBS overlay", "Live graph of SPM, accuracy and PB.", on, note);
+        Section("OBS overlay", "Live graph of SPM, accuracy and PB.", on, pace, note);
         Section("Browser source", $"Width {Overlay.Width}, height {Overlay.Height}.", Theme.Label(Overlay.Address), Line(copy, copied));
     }
 

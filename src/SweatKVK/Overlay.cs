@@ -19,7 +19,11 @@ public sealed class Overlay : IDisposable
     readonly SortedList<int, (int Spm, double? Accuracy)> _points = new(); // by second of the run
     readonly Queue<int> _latest = new();
     int _run;
+    string? _scenario;
+    // Of before the run, so that a new best is still seen to be above the old one.
     double? _best;
+    IReadOnlyList<(double Second, double Spm)>? _pace;
+    bool _showPace;
     volatile string _state = "null";
 
     /// <summary>What the page shows, as JSON.</summary>
@@ -37,13 +41,33 @@ public sealed class Overlay : IDisposable
         return overlay;
     }
 
+    /// <summary>What is being played. Only the best is shown until a run starts.</summary>
+    /// <param name="scenario">Null if there is nothing to show, as the game is closed.</param>
+    /// <param name="pace">How the SPM went in the best run.</param>
+    public void Follow(string? scenario, double? best, IReadOnlyList<(double Second, double Spm)>? pace, bool showPace)
+    {
+        if (scenario != _scenario)
+        {
+            _scenario = scenario;
+            _points.Clear();
+            _latest.Clear();
+            (_best, _pace) = (null, null);
+        }
+        else if (showPace == _showPace && (_best != null && _points.Count > 0 || best == _best && pace == _pace)) return;
+        _showPace = showPace;
+        if (_best == null || _points.Count == 0) (_best, _pace) = (best, pace);
+        Show();
+    }
+
     /// <summary>Call after the monitor got the reading.</summary>
-    public void Feed(RunMonitor monitor, Reading reading, double now, double? best)
+    public void Feed(RunMonitor monitor, Reading reading, double now)
     {
         if (monitor.Runs != _run)
         {
-            Clear();
             _run = monitor.Runs;
+            _points.Clear();
+            _latest.Clear();
+            Show();
         }
         // What is there stays after the run, until the next one starts.
         if (!(monitor.RunSeconds >= KnownAfter) || now - monitor.AdvancedAt >= StoppedAfter || reading.Spm is not { } read) return;
@@ -52,32 +76,26 @@ public sealed class Overlay : IDisposable
         _latest.Enqueue(read);
         if (_latest.Count > 3) _latest.Dequeue();
         if (_latest.Count < 3) return;
-        int spm = _latest.Order().ElementAt(1);
+        _points[monitor.RunSeconds.Value] = (_latest.Order().ElementAt(1), reading.Accuracy ?? (_points.Count > 0 ? _points.Values[^1].Accuracy : null));
+        Show();
+    }
 
-        _best ??= best; // of before the run, so that a new best is still seen to be above the old one
-        int second = monitor.RunSeconds.Value;
-        var accuracy = reading.Accuracy ?? (_points.Count > 0 ? _points.Values[^1].Accuracy : null);
-        _points[second] = (spm, accuracy);
-        _state = JsonSerializer.Serialize(new
+    void Show()
+    {
+        (int Spm, double? Accuracy)? last = _points.Count > 0 ? _points.Values[^1] : null;
+        _state = _best == null && last == null ? "null" : JsonSerializer.Serialize(new
         {
-            run = _run, spm, accuracy, best = _best, points = _points.Select(p => new double?[] { p.Key, p.Value.Spm, p.Value.Accuracy }),
+            run = _run, spm = last?.Spm, accuracy = last?.Accuracy, best = _best,
+            points = _points.Select(p => new double?[] { p.Key, p.Value.Spm, p.Value.Accuracy }),
+            pace = !_showPace ? null : _pace?.Where(p => p.Second >= KnownAfter - 0.1).Select(p => new[] { Math.Round(p.Second, 2), Math.Round(p.Spm, 1) }),
         });
     }
-
-    /// <summary>Shows nothing until the next run.</summary>
-    public void Clear()
-    {
-        _points.Clear();
-        _latest.Clear();
-        _best = null;
-        _state = "null";
-    }
-
     async Task ServeAsync()
     {
         using var file = typeof(Overlay).Assembly.GetManifestResourceStream("overlay.html")!;
         var page = new byte[file.Length];
         file.ReadExactly(page);
+        var version = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(page))[..16];
         while (true)
         {
             HttpListenerContext context;
@@ -92,6 +110,7 @@ public sealed class Overlay : IDisposable
                 if (body.Length == 0) response.StatusCode = 404;
                 response.ContentType = type;
                 response.Headers["Cache-Control"] = "no-store";
+                response.Headers["X-Page"] = version;
                 response.ContentLength64 = body.Length;
                 await response.OutputStream.WriteAsync(body).ConfigureAwait(false);
             }

@@ -14,11 +14,12 @@ public class OverlayTests
     /// <summary>Plays a run from its start, with eight readings a second.</summary>
     void Play(Overlay overlay, int seconds, Func<double, int?> spm, double? best = 1000, double? accuracy = 90)
     {
+        overlay.Follow("a", best, null, true);
         for (int i = 0; i < seconds * 8; i++, _now += 0.125)
         {
             var reading = new Reading(_session + i / 8, spm(i / 8.0), i / 8, i / 4, accuracy);
             _monitor.Feed(reading, _now, Array.Empty<Trigger>());
-            overlay.Feed(_monitor, reading, _now, best);
+            overlay.Feed(_monitor, reading, _now);
         }
         _session += seconds;
     }
@@ -40,16 +41,16 @@ public class OverlayTests
     {
         using var overlay = new Overlay();
         Play(overlay, 3, _ => 1_000_000);
-        Assert.Equal("null", overlay.State);
-        _session -= 3; _now = 0;
+        Assert.Empty(Seconds(Read(overlay)));
 
         using var other = new Overlay();
         var monitor = new RunMonitor();
+        other.Follow("a", 1000, null, true);
         for (double t = 0; t < 10; t += 0.125)
         {
             var reading = new Reading(100 + (int)t, 900 + (int)t, (int)t, (int)(t * 2), 95.5);
             monitor.Feed(reading, t, Array.Empty<Trigger>());
-            other.Feed(monitor, reading, t, 1000);
+            other.Feed(monitor, reading, t);
         }
         var state = Read(other);
         Assert.Equal(Enumerable.Range(3, 7), Seconds(state));
@@ -72,7 +73,7 @@ public class OverlayTests
         Play(overlay, 20, _ => 900);
         Assert.Equal(19, Seconds(Read(overlay))[^1]);
         Play(overlay, 2, _ => 5000);
-        Assert.Equal("null", overlay.State);
+        Assert.Empty(Seconds(Read(overlay)));
         Play(overlay, 8, _ => 800);
         Assert.Equal(800, Read(overlay).GetProperty("spm").GetInt32());
     }
@@ -87,11 +88,48 @@ public class OverlayTests
         for (int i = 0; i < 80; i++, _now += 0.125)
         {
             _monitor.Feed(last, _now, Array.Empty<Trigger>());
-            overlay.Feed(_monitor, last, _now, 1100); // the game saved the run, which is the best now
+            overlay.Follow("a", 1100, null, true); // the game saved the run, which is the best now
+            overlay.Feed(_monitor, last, _now);
         }
         Assert.Equal(before, overlay.State);
-        overlay.Clear();
+        overlay.Follow("b", null, null, true);
         Assert.Equal("null", overlay.State);
+    }
+
+    [Fact]
+    public void ShowsTheBestAndItsPaceBeforeARun()
+    {
+        using var overlay = new Overlay();
+        Assert.Equal("null", overlay.State);
+        var pace = new[] { (0.98, 5000.0), (2.98, 900.0), (3.98, 950.0) };
+        overlay.Follow("a", 1000, pace, true);
+        var state = Read(overlay);
+        Assert.Equal((1000, JsonValueKind.Null, 0), (state.GetProperty("best").GetInt32(), state.GetProperty("spm").ValueKind, Seconds(state).Length));
+        Assert.Equal(new[] { 900.0, 950.0 }, state.GetProperty("pace").EnumerateArray().Select(p => p[1].GetDouble()));
+        overlay.Follow("a", 1000, pace, false);
+        Assert.Equal(JsonValueKind.Null, Read(overlay).GetProperty("pace").ValueKind);
+        overlay.Follow(null, null, null, false); // the game was closed
+        Assert.Equal("null", overlay.State);
+    }
+
+    // As the game writes them: a header, and per second a number of shots and the score gained.
+    static byte[] Performance(params (float Second, float Gained)[] moments)
+    {
+        byte[] Part(int field, byte[] bytes) => new[] { (byte)(field << 3 | 2), (byte)bytes.Length }.Concat(bytes).ToArray();
+        byte[] Number(float value) => new byte[] { 1 << 3 | 5 }.Concat(BitConverter.GetBytes(value)).ToArray();
+        return Part(1, new byte[] { 0x18, 0xf0, 0xa5, 0x03 }).Concat(moments.SelectMany(m =>
+            Part(2, Number(m.Second).Concat(Part(2, new byte[] { 8, 1 })).ToArray()).Concat(Part(2, Number(m.Second).Concat(Part(7, Number(m.Gained))).ToArray())))).ToArray();
+    }
+
+    [Fact]
+    public void ReadsThePaceOfARun()
+    {
+        var file = Performance((1, 10), (2, 20), (4, -10));
+        Assert.Equal(new[] { (1.0, 600.0), (2.0, 900.0), (4.0, 300.0) }, RunPace.Parse(file));
+        Assert.Null(RunPace.Parse(file[..^3])); // cut off
+        Assert.Null(RunPace.Parse(Array.Empty<byte>()));
+        Assert.Null(RunPace.Read("no such file"));
+        Assert.Equal(@"C:\game\performances\a - Challenge - 2026.12.24-23.02.42 Performance.perf", RunPace.FileFor(@"C:\game\stats\a - Challenge - 2026.12.24-23.02.42 Stats.csv"));
     }
 
     [Fact]
@@ -112,6 +150,7 @@ public class OverlayTests
         {
             Assert.Contains("<canvas>", await client.GetStringAsync(address));
             Assert.Equal("null", await client.GetStringAsync(address + "state"));
+            Assert.NotEmpty((await client.GetAsync(address + "state")).Headers.GetValues("X-Page").Single());
             Play(overlay, 10, _ => 900);
             Assert.Equal(overlay.State, await client.GetStringAsync(address + "state"));
             Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync(address + "settings.json")).StatusCode);

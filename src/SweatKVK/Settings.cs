@@ -40,6 +40,8 @@ public class Settings
 
     /// <summary>Serves the <see cref="Overlay"/> for OBS.</summary>
     public bool OverlayOn { get; set; }
+    /// <summary>The overlay also shows how the SPM went in the best run.</summary>
+    public bool OverlayPace { get; set; } = true;
 
     [JsonIgnore] public Profile Default => Profiles[0];
 

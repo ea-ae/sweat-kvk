@@ -86,9 +86,12 @@ public static class StatsHistory
     public static double? BestSpm(string folder, string scenario) => Spms(folder, scenario) is { Count: > 0 } spms ? spms.Max() : null;
 
     /// <summary>Final SPM of all finished runs of a scenario, oldest first.</summary>
-    public static List<double> Spms(string folder, string scenario) => !Directory.Exists(folder) ? new() :
+    public static List<double> Spms(string folder, string scenario) => Runs(folder, scenario).Select(r => r.Spm).ToList();
+
+    /// <summary>The stats file and final SPM of all finished runs of a scenario, oldest first.</summary>
+    public static List<(string File, double Spm)> Runs(string folder, string scenario) => !Directory.Exists(folder) ? new() :
         Directory.EnumerateFiles(folder, "*Stats.csv").Where(f => ScenarioOf(f) == scenario).Order(StringComparer.Ordinal)
-            .Select(TryReadSpm).OfType<double>().ToList();
+            .Select(f => (File: f, Spm: TryReadSpm(f))).Where(r => r.Spm != null).Select(r => (r.File, r.Spm!.Value)).ToList();
 
     /// <summary>How many seconds a scenario's runs last, or null if the last ones differ or there are none.</summary>
     public static double? RunLength(string folder, string scenario)
