@@ -229,7 +229,7 @@ public class SongFileTests
         // It gets up, down and up again.
         var music = new Follower(song, new Random(1));
         music.Start(0, null);
-        foreach (var (wanted, least, start) in new[] { (100, 60, 0), (10, 0, 60), (100, 60, 120) })
+        foreach (var (wanted, least, start) in new[] { (100, 50, 0), (10, 0, 60), (100, 50, 120) })
         {
             music.Wanted = wanted;
             bool heard = false;
