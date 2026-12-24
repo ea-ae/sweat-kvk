@@ -1075,6 +1075,27 @@ public class FollowerTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void A_run_without_a_single_shot_has_music_from_its_start_to_its_end()
+    {
+        var log = new List<string>();
+        using var music = new LiveMusic(Stairs(), Player(new float[SongPlayer.Rate * 2 * 101]), log.Add) { Playing = new("Some scenario", new(1000, 7), 60) };
+        var monitor = new RunMonitor();
+        var block = new float[SongPlayer.Rate / 10 * 2];
+        for (int i = 0; i < 700; i++)
+        {
+            double now = i / 10.0; // the timer stands still for 4 seconds, then the run goes on for 60
+            var reading = new Reading(100 + (int)Math.Clamp(now - 4, 0, 60), null, null, null);
+            monitor.Feed(reading, now, Array.Empty<Trigger>());
+            music.Feed(monitor, reading, now);
+            music.Fill(block);
+        }
+        output.WriteLine(string.Join("\n", log));
+        Assert.Single(log, l => l.StartsWith("Run started"));
+        var end = Assert.Single(log, l => l.Contains("Ending"));
+        Assert.InRange(double.Parse(end.TrimStart().Split(' ')[0], CultureInfo.InvariantCulture), 58.5, 62.4);
+    }
+
+    [Fact]
     public void Another_window_in_front_pauses_at_once()
     {
         var log = new List<string>();

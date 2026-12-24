@@ -113,14 +113,9 @@ public class OverlayTests
     {
         using var overlay = new Overlay();
         overlay.Follow("a", 1000, null);
-        for (int i = 0; i < 16; i++, _now += 0.125)
-        {
-            var reading = new Reading(500 + i / 8, 900, 40 + i / 4, 45 + i / 4, 90, 2, 0.5); // 20 seconds into it
-            _monitor.Feed(reading, _now, Array.Empty<Trigger>());
-            overlay.Feed(_monitor, reading, _now);
-        }
-        Assert.Null(_monitor.RunSeconds);
-        Assert.Equal(new[] { 20, 21 }, Seconds(Read(overlay)));
+        Part(overlay, 500, 20, 28, 0.125);
+        Assert.InRange(Seconds(Read(overlay))[0], 20, 25);
+        EndsAt(27, overlay);
     }
 
     /// <summary>Feeds a part of a run with two kills a second that began at a time of the panel's timer.</summary>
@@ -129,7 +124,9 @@ public class OverlayTests
         int count = 0;
         for (double t = from; t < to; t += every, _now += every)
         {
-            var reading = new Reading(began + (int)t, 900, (int)(t * 2), (int)(t * 2), 90, 2, 0.5);
+            double updated = Math.Floor(t * 3) / 3; // the game updates this three times a second, but the kills at once
+            double? ttk = (int)(updated * 2) is > 0 and var before ? Math.Round(updated / before, 3) : null;
+            var reading = new Reading(began + (int)t, 900, (int)(t * 2), (int)(t * 2), 90, ttk == null ? null : Math.Round(1 / ttk.Value, 1), ttk);
             if (change != null) reading = change(reading, count++);
             _monitor.Feed(reading, _now, Array.Empty<Trigger>());
             overlay.Feed(_monitor, reading, _now);
@@ -151,8 +148,8 @@ public class OverlayTests
     {
         using var overlay = new Overlay();
         overlay.Follow("a", 1000, null);
-        Part(overlay, 500, opened, opened + 5, every);
-        EndsAt((int)(opened + 4.9), overlay);
+        Part(overlay, 500, opened, opened + 8, every);
+        EndsAt((int)(opened + 7.9), overlay);
         Assert.InRange(Seconds(Read(overlay))[0], Math.Max(3, (int)opened - 1), 60);
     }
 
@@ -166,9 +163,9 @@ public class OverlayTests
             var test = new OverlayTests();
             using var overlay = new Overlay();
             overlay.Follow("a", 1000, null);
-            test.Part(overlay, 500, 30, 36, every, (r, i) => i == 0 ? misread(r) : r);
-            Assert.All(Seconds(Read(overlay)), s => Assert.InRange(s, 29, 36));
-            EndsAt(35, overlay);
+            test.Part(overlay, 500, 30, 40, every, (r, i) => i == 0 ? misread(r) : r);
+            Assert.All(Seconds(Read(overlay)), s => Assert.InRange(s, 29, 40));
+            EndsAt(39, overlay);
         }
     }
 
@@ -216,15 +213,67 @@ public class OverlayTests
         overlay.Follow("a", 1000, null);
         Part(overlay, 500, 0, 12, every);
         Gone(6);
-        Part(overlay, 494, 18, 24, every); // the timer stood still
-        Assert.All(Seconds(Read(overlay)).Skip(12), s => Assert.InRange(s, 17, 24));
-        EndsAt(23, overlay);
+        Part(overlay, 494, 18, 28, every); // the timer stood still
+        Assert.All(Seconds(Read(overlay)).Skip(12), s => Assert.InRange(s, 17, 28));
+        EndsAt(27, overlay);
         Gone(20);
-        Part(overlay, 530, 8, 14, every); // another run by now
-        Assert.All(Seconds(Read(overlay)), s => Assert.InRange(s, 3, 14));
-        EndsAt(13, overlay);
+        Part(overlay, 540, 8, 18, every); // another run by now
+        Assert.All(Seconds(Read(overlay)), s => Assert.InRange(s, 3, 18));
+        EndsAt(17, overlay);
         overlay.Follow("never played", null, null);
         Assert.Equal("null", overlay.State);
+    }
+
+    // As recorded: until the first shot there is only the timer, for a moment next to the old kills and an absurd SPM.
+    [Theory]
+    [InlineData(0.12, 10, true), InlineData(0.52, 10, true), InlineData(0.12, 10, false), InlineData(0.52, 10, false), InlineData(0.12, 30, false), InlineData(0.52, 30, false)]
+    public void ARunGoesOnWhileThePlayerWaits(double every, int wait, bool restarted)
+    {
+        using var overlay = new Overlay();
+        overlay.Follow("a", 1000, null);
+        Part(overlay, 500, 0, restarted ? 12 : 20, every);
+        int began = restarted ? 512 : 520;
+        if (!restarted) Part(overlay, 520, 0, 6, every, (_, _) => new Reading(519, 900, 39, 39, 90, 2, 0.5)); // the result stays there
+        int runs = _monitor.Runs;
+        double start = _now;
+        for (double t = 0; t < wait; t += every, _now += every)
+        {
+            var reading = t < 0.5 ? new Reading(began + (int)t, 80053, 39, null) : new Reading(began + (int)t, null, null, null);
+            _monitor.Feed(reading, _now, Array.Empty<Trigger>());
+            overlay.Feed(_monitor, reading, _now);
+            if (t < 4) continue;
+            Assert.True(_monitor.Waiting && _monitor.Placed);
+            Assert.InRange(_monitor.RunSeconds!.Value - t, -1.6, 1.1);
+            Assert.Equal((0, _monitor.RunSeconds), (Read(overlay).GetProperty("spm").GetInt32(), Seconds(Read(overlay))[^1]));
+        }
+        for (double t = wait; t < wait + 10; t += every, _now += every)
+        {
+            int kills = (int)((t - wait) * 2), shots = kills + 1;
+            double updated = Math.Floor(t * 3) / 3;
+            int before = (int)(Math.Max(0, updated - wait) * 2);
+            double? ttk = before > 0 ? Math.Round(updated / before, 3) : null;
+            var reading = new Reading(began + (int)t, kills == 0 ? null : (int)(kills * 600 / t), kills, shots, 100.0 * kills / shots, ttk == null ? null : Math.Round(1 / ttk.Value, 1), ttk);
+            _monitor.Feed(reading, _now, Array.Empty<Trigger>());
+            overlay.Feed(_monitor, reading, _now);
+            Assert.InRange(_monitor.RunSeconds!.Value - t, -1.6, 1.1);
+        }
+        Assert.Equal((runs + 1, false), (_monitor.Runs, _monitor.Waiting)); // once
+        Assert.InRange(_monitor.RunStartedAt, start - 1.1, start + 1.1);
+        EndsAt(wait + 9, overlay);
+        Assert.InRange(Read(overlay).GetProperty("spm").GetInt32(), 200, 600);
+    }
+
+    [Theory]
+    [InlineData(0.12), InlineData(0.52)]
+    public void ACoveredPanelIsNotANewRunForLong(double every)
+    {
+        using var overlay = new Overlay();
+        overlay.Follow("a", 1000, null);
+        Part(overlay, 500, 0, 20, every);
+        Part(overlay, 500, 20, 23, every, (r, _) => new Reading(r.SessionSeconds, null, null, null));
+        Part(overlay, 500, 23, 26, every);
+        Assert.InRange(_monitor.RunSeconds!.Value, 24, 26);
+        EndsAt(25, overlay);
     }
 
     // The SPM of the game is absurd for about half a second around a restart, while the other numbers may still be of the old run.

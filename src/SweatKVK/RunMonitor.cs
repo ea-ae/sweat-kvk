@@ -1,6 +1,7 @@
 namespace SweatKVK;
 
 /// <summary>
+/// The one place that knows which run is going on and since when, for the alerts, the music and the overlay.
 /// Decides when triggers go off: once per run unless they repeat, and never on a single odd OCR reading.
 /// The panel's timer covers the whole session, so runs are told apart by the shot and kill
 /// counters, which go back to zero when a run starts.
@@ -29,6 +30,12 @@ public class RunMonitor
     bool _joined; // the start was only measured, and never seen
     bool _stood; // the run was paused, so the time since its start is no longer the time it ran
     bool _unseen; // the panel wasn't read for a while, so this may be another run by now
+    bool _placed; // RunSeconds can be trusted
+    bool _followed; // shots were read since the panel is being read without a gap, so a drop is seen when it happens
+    bool _waited; // the run was known before its first shot
+    bool _still; // the timer stood still since the panel had dashes
+    double _backAt; // when the panel was read again after a while
+    (int? Shots, int? Kills, int? RunStart, double StartedAt, bool StartSeen, bool Assumed, bool Joined, bool Stood, bool Placed) _before; // the run before the one that waits
     readonly Dictionary<Trigger, double> _holdsSince = new();
     readonly Dictionary<Trigger, double> _firedAt = new();
     readonly HashSet<Trigger> _looping = new(), _doubted = new();
@@ -47,6 +54,15 @@ public class RunMonitor
 
     /// <summary>Time into the current run, or null while that isn't known, as its start wasn't seen.</summary>
     public int? RunSeconds => _last?.SessionSeconds - _runStart;
+
+    /// <summary>
+    /// Whether <see cref="RunSeconds"/> can be trusted. It can't if the run was going on already when it was first seen, or may be
+    /// another one by now, until enough is read to work out when it started.
+    /// </summary>
+    public bool Placed => _placed && _runStart != null && !(_unseen && _speeds);
+
+    /// <summary>The run is going on without a shot so far.</summary>
+    public bool Waiting { get; private set; }
 
     /// <summary>How many runs have started. Goes up when one does.</summary>
     public int Runs { get; private set; }
@@ -70,12 +86,17 @@ public class RunMonitor
         // When a run is restarted, the panel has dashes for shots, KPS and TTK until the first shot, for a moment next to an SPM such
         // as 80,053. Shots alone are often just not readable.
         _speeds |= reading.Kps != null || reading.Ttk != null;
-        if (reading.Shots == null && _shots != null && _speeds && (_dashes >= 2 || reading.Kps == null && reading.Ttk == null))
+        bool blank = reading is { Shots: null, Kills: null, Accuracy: null, Kps: null, Ttk: null };
+        if (reading.Shots == null && (_shots != null && _speeds || blank) && (_dashes >= 2 || reading.Kps == null && reading.Ttk == null))
         {
             // After a run that ended, the timer stands still until the next one starts.
-            if (++_dashes == 1 || now - _advancedAt >= FrozenAfter) _cleared = null;
+            bool still = now - Math.Max(_advancedAt, _backAt) >= FrozenAfter;
+            if (++_dashes == 1) _still = false;
+            if (_dashes == 1 || still) _cleared = null;
+            _still |= still;
             if (now - _advancedAt < FrozenAfter) _cleared ??= (now, reading.SessionSeconds);
             if (_dashes == 2) Interrupt();
+            if (blank && _dashes >= 2 && (!Waiting || _still) && _cleared is { } cleared && reading.SessionSeconds > cleared.Timer) Wait(cleared.At, cleared.Timer);
             return fired;
         }
         DetectRestart(reading, now);
@@ -173,6 +194,8 @@ public class RunMonitor
             if (reading.SessionSeconds < _last?.SessionSeconds) StartRun(_pendingTimer.SessionSeconds, reading, _pendingTimerAt);
             _advancedAt = now;
             _starts.Clear();
+            _followed = false;
+            (_dashes, _cleared) = (0, null);
             _stood = _unseen = true;
             Interrupt();
         }
@@ -182,6 +205,9 @@ public class RunMonitor
         }
         if (now - _lastAt > MostOff)
         {
+            _backAt = now;
+            _followed = false;
+            (_dashes, _cleared) = (0, null);
             _starts.Clear();
             _unseen = true;
         }
@@ -194,12 +220,18 @@ public class RunMonitor
     void DetectRestart(Reading reading, double now)
     {
         if (reading.Shots is not { } shots) return;
+        if (Waiting)
+        {
+            FirstShots(reading, shots, now);
+            return;
+        }
         if (_shots == null)
         {
             if (shots <= FreshRunShots && !(RanFor(reading) > FreshRunSeconds))
             {
                 StartRun(reading.SessionSeconds, reading, now);
                 _assumed = true;
+                _placed = shots == 0 || reading.SessionSeconds <= FreshRunShots;
             }
         }
         else if (shots < _shots && !(_kills > 0 && reading.Kills >= _kills))
@@ -225,6 +257,45 @@ public class RunMonitor
             return; // kills contradict it: misread, keep the old count
         }
         _restartTimer = null;
+        _followed = true;
+        _shots = shots;
+        _kills = reading.Kills ?? _kills;
+    }
+
+    /// <summary>A run has begun, as the timer goes on while the panel has nothing else to show until the first shot.</summary>
+    void Wait(double at, int timer)
+    {
+        if (!Waiting) _before = (_shots, _kills, _runStart, RunStartedAt, StartSeen, _assumed, _joined, _stood, _placed);
+        // Without anything seen before, the wait may have been going on for longer.
+        bool sure = _shots != null || _still || Waiting || timer <= FreshRunShots;
+        Runs++;
+        (RunStartedAt, StartSeen, _runStart, _placed) = (at, sure, timer, sure);
+        (Waiting, _waited, _assumed, _still) = (true, true, true, false); // restarting again looks the same, so it is a guess until measured
+        (_ttk, _restartTimer, _joined, _stood, _unseen) = (null, null, false, false, false);
+        (_misses, _lastMisses) = (0, null);
+        _starts.Clear();
+        _firedAt.Clear();
+    }
+
+    void FirstShots(Reading reading, int shots, double now)
+    {
+        Waiting = false;
+        if (_before.Shots > FreshRunShots && shots >= _before.Shots && reading.Kills >= _before.Kills)
+        {
+            // The panel was only covered: it is still the run before.
+            Runs++;
+            (_shots, _kills, _runStart, RunStartedAt, StartSeen, _assumed, _joined, _stood, _placed) = _before;
+            _waited = false;
+        }
+        else
+        {
+            _stood = false; // the time to kill leaves out a pause too
+            if (SoFar(reading) is { } ran)
+            {
+                (RunStartedAt, StartSeen, _runStart) = (now - ran, true, reading.SessionSeconds - (int)ran);
+                (_assumed, _placed, _unseen) = (false, true, false);
+            }
+        }
         _shots = shots;
         _kills = reading.Kills ?? _kills;
     }
@@ -270,13 +341,14 @@ public class RunMonitor
         if (known && off <= Close) _assumed = false;
         if (known && (_stood || StartSeen && off <= Close || !_assumed && !_joined && off > MostOff)) return;
         if (!known) _stood = false; // pauses before now are left out of the measured time already
-        if (!known || off > MostOff)
+        if (!known || off > MostOff && !_waited)
         {
             Runs++;
             _firedAt.Clear();
         }
         if (!known || off > Close) _runStart = reading.SessionSeconds - (int)Math.Round(Math.Max(0, _advancedAt - start));
         (RunStartedAt, StartSeen, _assumed, _joined) = (start, true, false, _joined || !known || off > MostOff);
+        (_placed, _waited) = (true, _waited && !another);
     }
 
     void StartRun(int sessionSeconds, Reading reading, double at)
@@ -287,6 +359,7 @@ public class RunMonitor
         _runStart = sessionSeconds - (int)soFar;
         _restartTimer = null;
         _starts.Clear();
+        (_placed, _waited, Waiting) = (_followed, false, false);
         (_ttk, _assumed, _joined, _stood, _unseen) = (null, _unseen, false, false, false);
         _shots = reading.Shots;
         _kills = reading.Kills;
