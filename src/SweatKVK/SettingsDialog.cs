@@ -11,7 +11,7 @@ sealed class SettingsDialog : SectionDialog
     /// <param name="gameFolder">Where the game was found, or null, and whether the user picked that folder.</param>
     /// <param name="export">Returns whether it was done, rather than cancelled.</param>
     public SettingsDialog(Func<(string? Path, bool Picked)> gameFolder, Action choose, Action findAutomatically, Func<bool> export, Func<bool> import,
-        Func<Settings> current, Func<Task<string?>> musicChanged, Func<string?> overlayChanged)
+        Func<Settings> current, Func<Task<string?>> musicChanged, Func<Task<string?>> overlayChanged, Action overlaysDressed)
         : base("Settings", TextWidth)
     {
         Action ShowKeys = null!; // the profiles are others after an import
@@ -35,18 +35,18 @@ sealed class SettingsDialog : SectionDialog
         var done = Theme.Label("", Theme.Green);
         Section("Backup", "Rules, profiles, volume and custom sounds in one file.",
             Line(Theme.Button("Export...", () => { if (export()) done.Text = "Exported"; }),
-                Theme.Button("Import...", () => { if (import()) { done.Text = "Imported"; ShowKeys(); MusicShown(); } }), done));
+                Theme.Button("Import...", () => { if (import()) { done.Text = "Imported"; ShowKeys(); MusicShown(); OverlaysShown(); } }), done));
 
         Page("Music");
         MusicPage(current, musicChanged);
 
-        Page("Overlay");
-        OverlayPage(current, overlayChanged);
+        Page("Overlays");
+        OverlaysPage(current, overlayChanged, overlaysDressed);
 
         Page("Keybinds");
         var note = Theme.Label("", Theme.Orange);
         var boxes = new List<(KeyBox Box, Func<string?> Key)>();
-        Control Bind(string name, Profile? profile, Func<string?> now, bool music = false)
+        Control Bind(string name, Profile? profile, Func<string?> now, Switchable which = Switchable.Alerts)
         {
             var label = Theme.Label(name);
             (label.AutoSize, label.AutoEllipsis, label.Size, label.TextAlign) = (false, true, new Size(230, 26), ContentAlignment.MiddleLeft);
@@ -54,7 +54,7 @@ sealed class SettingsDialog : SectionDialog
             string? Take(Hotkey? key)
             {
                 if (key is { } wanted && !Hotkeys.IsFree(Handle, wanted)) return "Used by another program";
-                if (current().Bind(key, profile, music) is { } taken) note.Text = $"Removed from: {taken}";
+                if (current().Bind(key, profile, which) is { } taken) note.Text = $"Removed from: {taken}";
                 foreach (var (other, itsKey) in boxes) other.ShowKey(Hotkey.Parse(itsKey()));
                 return null;
             }
@@ -74,7 +74,8 @@ sealed class SettingsDialog : SectionDialog
             boxes.Clear();
             foreach (var old in keys.Controls.Cast<Control>().ToList()) old.Dispose();
             var rows = new List<Control> { Bind("Toggle alerts", null, () => current().AlertsKey) };
-            rows.Add(Bind("Toggle music", null, () => current().MusicKey, true));
+            rows.Add(Bind("Toggle music", null, () => current().MusicKey, Switchable.Music));
+            rows.Add(Bind("Toggle on-screen overlay", null, () => current().OverlayKey, Switchable.Overlay));
             rows.AddRange(current().Profiles.Select(p => Bind("Profile: " + p.Name, p, () => p.Key)));
             if (IsHandleCreated) foreach (var row in rows) row.Scale(new SizeF(DeviceDpi / 96f, DeviceDpi / 96f)); // the window has done so with the others
             keys.Controls.AddRange(rows.ToArray());
@@ -90,37 +91,143 @@ sealed class SettingsDialog : SectionDialog
         AddClose();
     }
 
-    /// <param name="changed">Applies the settings, and gives a problem or null.</param>
-    void OverlayPage(Func<Settings> current, Func<string?> changed)
+    /// <param name="changed">Turns the overlay on or off in OBS and on the screen as the settings say, and gives a problem or null.</param>
+    /// <param name="dressed">Applies how they look.</param>
+    void OverlaysPage(Func<Settings> current, Func<Task<string?>> changed, Action dressed)
     {
-        var on = new Toggle { Text = "On", AutoSize = true, Checked = current().OverlayOn };
-        var note = Theme.Label("", Theme.Orange);
-        (note.AutoSize, note.AutoEllipsis, note.Size, note.Margin) = (false, true, new Size(TextWidth, 22), new Padding(0, 4, 0, 4));
-        on.CheckedChanged += (_, _) =>
-        {
-            if (on.Checked == current().OverlayOn) return;
-            current().OverlayOn = on.Checked;
-            note.Text = changed() ?? "";
-            on.Checked = current().OverlayOn;
-        };
-        var pace = new Toggle { Text = "PB pace", AutoSize = true, Checked = current().OverlayPace };
-        pace.CheckedChanged += (_, _) => current().OverlayPace = pace.Checked;
-        var accuracy = new Toggle { Text = "Accuracy", AutoSize = true, Checked = current().OverlayAccuracy };
-        accuracy.CheckedChanged += (_, _) => current().OverlayAccuracy = accuracy.Checked;
-        var effects = new Toggle { Text = "Effects", AutoSize = true, Checked = current().OverlayEffects };
-        effects.CheckedChanged += (_, _) => current().OverlayEffects = effects.Checked;
-        var still = new Toggle { Text = "Fixed numbers", AutoSize = true, Checked = current().OverlayFixed };
-        still.CheckedChanged += (_, _) => current().OverlayFixed = still.Checked;
+        var obs = new Toggle { Text = "OBS", AutoSize = true, Margin = new Padding(0, 3, 1, 3) };
+        var screen = new Toggle { Text = "On-screen", AutoSize = true, Margin = new Padding(0, 3, 1, 3) };
+        var problem = Theme.Label("", Theme.Orange);
+
+        OverlayLook shown = current().Overlays[0];
+        bool showing = false;
+        var pick = new SelectBox { Size = new Size(150, 30), Margin = new Padding(0, 3, 8, 3), Anchor = AnchorStyles.Left, AccessibleName = "Overlay" };
+        Button rename = null!, delete = null!, preview = null!;
+        var url = Theme.Label();
         var copied = Theme.Label("", Theme.Green);
+        var parts = new List<Action>(); // each shows its part of the overlay that is picked
+
+        void Show(OverlayLook look)
+        {
+            shown = look;
+            showing = true;
+            var all = current().Overlays;
+            pick.SetItems(all.Select(o => o.Name), all.IndexOf(look));
+            rename.Enabled = delete.Enabled = look != all[0];
+            (obs.Checked, screen.Checked) = (current().OverlayOn, current().ScreenOn);
+            preview.Enabled = obs.Checked || screen.Checked;
+            (url.Text, copied.Text) = (look.Url, "");
+            foreach (var part in parts) part();
+            showing = false;
+        }
+        void Changed() { if (!showing) dressed(); }
+        Toggle Switch(string text, string tip, Func<OverlayLook, bool> get, Action<OverlayLook, bool> set)
+        {
+            var toggle = new Toggle { Text = text, AutoSize = true, Margin = new Padding(0, 3, 1, 3) };
+            Tips.SetToolTip(toggle, tip);
+            toggle.CheckedChanged += (_, _) => { if (!showing) set(shown, toggle.Checked); Changed(); };
+            parts.Add(() => toggle.Checked = get(shown));
+            return toggle;
+        }
+        SelectBox Choice(string name, int width, Func<IEnumerable<string>> items, Func<OverlayLook, int> get, Action<OverlayLook, int> set)
+        {
+            var box = new SelectBox { Size = new Size(width, 30), Margin = new Padding(0, 3, 18, 3), Anchor = AnchorStyles.Left, AccessibleName = name };
+            box.Picked += () => { set(shown, box.Index); Show(shown); dressed(); };
+            parts.Add(() => box.SetItems(items(), get(shown)));
+            return box;
+        }
+        Control Row(string name, params Control[] controls)
+        {
+            var label = Theme.Label(name, Theme.Muted);
+            (label.AutoSize, label.Size, label.TextAlign) = (false, new Size(64, 26), ContentAlignment.MiddleLeft);
+            return Line(controls.Prepend(label).ToArray());
+        }
+        string? AskName(string title, string name, string action)
+        {
+            using var dialog = new ProfileDialog(title, "", name, action, null, n => !current().Overlays.Any(o => (o != shown || action == "Add") && o.Name.Equals(n, StringComparison.OrdinalIgnoreCase)));
+            return dialog.ShowDialog(this) == DialogResult.OK ? dialog.ProfileName : null;
+        }
+
+        async void Switched()
+        {
+            if (showing) return;
+            (current().OverlayOn, current().ScreenOn) = (obs.Checked, screen.Checked);
+            var went = await changed();
+            if (IsDisposed) return;
+            problem.Text = went ?? "";
+            Show(shown);
+        }
+        obs.CheckedChanged += (_, _) => Switched();
+        screen.CheckedChanged += (_, _) => Switched();
+        pick.Picked += () => Show(current().Overlays[pick.Index]);
+        var add = Theme.Button("New...", () =>
+        {
+            if (AskName("New overlay", "", "Add") is not { } name) return;
+            Show(current().AddOverlay(shown, name));
+            dressed();
+        });
+        rename = Theme.Button("Rename...", () =>
+        {
+            if (AskName("Rename overlay", shown.Name, "Rename") is not { } name) return;
+            shown.Name = name;
+            Show(shown);
+        });
+        delete = Theme.Button("Delete", () =>
+        {
+            if (MessageBox.Show(this, $"Delete \"{shown.Name}\"?", Text, MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK) return;
+            current().Overlays.Remove(shown);
+            Show(current().Overlays[0]);
+            dressed();
+        });
+        var reset = Theme.Button("Reset", () => { Show(current().ResetOverlay(shown)); dressed(); });
+        Tips.SetToolTip(reset, "Back to the standard look");
         var copy = Theme.Button("Copy URL", () =>
         {
-            try { Clipboard.SetText(Overlay.Address); copied.Text = "Copied"; }
-            catch (System.Runtime.InteropServices.ExternalException) { copied.Text = ""; note.Text = "Clipboard in use by another program"; }
+            try { Clipboard.SetText(shown.Url); copied.Text = "Copied"; }
+            catch (System.Runtime.InteropServices.ExternalException) { copied.Text = "Clipboard in use, try again"; }
         });
-        Section("OBS overlay", "Live graph of SPM, accuracy and PB.", on, note);
-        Section("Show", "", pace, accuracy, effects, still);
-        Section("Browser source", $"Width {Overlay.Width}, height {Overlay.Height}.", Theme.Label(Overlay.Address), Line(copy, copied));
+        preview = Theme.Button("Preview", () => OpenPage(shown.Url + "?demo&preview"));
+        Tips.SetToolTip(preview, "Opens in your browser and follows the settings");
+
+        var style = Choice("Style", 150, () => new[] { "Lines", "Panel", "Keys" }, l => (int)l.Style, (l, i) => l.Style = (OverlayStyle)i);
+        var numbers = Choice("Numbers", 150, () => new[] { "At the lines", "Fixed" }, l => l.FixedNumbers ? 1 : 0, (l, i) => l.FixedNumbers = i == 1);
+        parts.Add(() => numbers.Enabled = shown.Style == OverlayStyle.Lines); // the others have their own place for them
+
+        var onScreen = Choice("On-screen overlay", 150, () => current().Overlays.Select(o => o.Name), _ => current().Overlays.IndexOf(current().ScreenLook),
+            (_, i) => current().ScreenOverlay = current().Overlays[i].Id);
+        var place = Choice("Position", 150, () => new[] { "Top left", "Top", "Top right", "Bottom left", "Bottom", "Bottom right" },
+            _ => (int)current().ScreenPlace, (_, i) => current().ScreenPlace = (ScreenPlace)i);
+        var size = Choice("Size", 150, () => new[] { "Small", "Medium", "Large" }, _ => (int)current().ScreenSize, (_, i) => current().ScreenSize = (ScreenSize)i);
+        var fades = new int?[] { null, 10, 25, 50, 75, 90 };
+        var fade = Choice("Fade out", 150, () => fades.Select(f => f == null ? "Never" : $"{f}% into run"),
+            _ => Math.Max(0, Array.IndexOf(fades, current().ScreenFade)), (_, i) => current().ScreenFade = fades[i]);
+        Tips.SetToolTip(fade, "Hidden from then until the run ends. Never in OBS");
+        Label Name(string text)
+        {
+            var label = Theme.Label(text, Theme.Muted);
+            (label.AutoSize, label.Size, label.TextAlign) = (false, new Size(64, 26), ContentAlignment.MiddleLeft);
+            return label;
+        }
+
+        Section("Overlay", "Live graph of SPM, accuracy and PB.", Line(obs, screen, problem));
+        Section("Look", "",
+            Line(pick, add, rename, delete, reset),
+            Row("Style", style, Name("Numbers"), numbers),
+            Row("Show", Switch("PB pace", "The SPM of your best run", l => l.Pace, (l, v) => l.Pace = v),
+                Switch("Accuracy", "Line and number", l => l.Accuracy, (l, v) => l.Accuracy = v)),
+            Row("PB effects", Switch("Lead", "Fills the gap to your best run", l => l.Lead, (l, v) => l.Lead = v),
+                Switch("Glint", "Light passes over the SPM number", l => l.Glint, (l, v) => l.Glint = v),
+                Switch("Shine", "Light runs along the line", l => l.Shine, (l, v) => l.Shine = v),
+                Switch("Sparks", "Chips fly off the line", l => l.Sparks, (l, v) => l.Sparks = v),
+                Switch("Pulse", "Frames open up around the end of the line", l => l.Pulse, (l, v) => l.Pulse = v)));
+        Section("OBS", $"Sources > + > Browser. Paste the URL and set width {Overlay.Width}, height {Overlay.Height}.", url, Line(copy, preview, copied));
+        Section("On-screen", "", Row("Look", onScreen, Name("Fade out"), fade), Row("Position", place, Name("Size"), size));
+        Show(shown);
+        OverlaysShown = () => Show(current().Overlays[0]);
     }
+
+    /// <summary>Shows the overlays anew, after an import.</summary>
+    Action OverlaysShown = () => { };
 
     /// <param name="changed">Applies the settings, and gives a problem or null.</param>
     void MusicPage(Func<Settings> current, Func<Task<string?>> changed)
@@ -240,11 +347,13 @@ sealed class SettingsDialog : SectionDialog
             Text = text, AutoSize = true, LinkColor = Theme.Accent, ActiveLinkColor = Theme.Text, VisitedLinkColor = Theme.Accent,
             LinkBehavior = LinkBehavior.HoverUnderline, Margin = new Padding(0, 2, 18, 2),
         };
-        link.LinkClicked += (_, _) =>
-        {
-            try { Process.Start(new ProcessStartInfo(Web + page) { UseShellExecute = true })?.Dispose(); }
-            catch (System.ComponentModel.Win32Exception) { MessageBox.Show(link.FindForm(), "Couldn't open the browser. The page is " + Web + page, "SweatKVK"); }
-        };
+        link.LinkClicked += (_, _) => OpenPage(Web + page);
         return link;
+    }
+
+    static void OpenPage(string page)
+    {
+        try { Process.Start(new ProcessStartInfo(page) { UseShellExecute = true })?.Dispose(); }
+        catch (System.ComponentModel.Win32Exception) { MessageBox.Show(ActiveForm, "Couldn't open the browser. The page is " + page, "SweatKVK"); }
     }
 }

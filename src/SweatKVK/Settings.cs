@@ -13,6 +13,9 @@ public class Profile
     public List<Trigger> Triggers { get; set; } = new() { new Trigger { Times = AlertSound.UsualTimes(AlertSound.Names[0]) } };
 }
 
+/// <summary>What a keybind can turn on and off.</summary>
+public enum Switchable { Alerts, Music, Overlay }
+
 public class Settings
 {
     static readonly JsonSerializerOptions Json = new() { WriteIndented = true, Converters = { new JsonStringEnumConverter() } };
@@ -34,19 +37,28 @@ public class Settings
     /// <summary>The same for dynamic music.</summary>
     public string? MusicKey { get; set; }
 
+    /// <summary>The same for the overlay on the screen.</summary>
+    public string? OverlayKey { get; set; }
+
     public bool MusicOn { get; set; }
     /// <summary>The song for dynamic music, as named in <see cref="Music.SongArchive"/>, or null for none.</summary>
     public string? Song { get; set; }
 
     /// <summary>Serves the <see cref="Overlay"/> for OBS.</summary>
     public bool OverlayOn { get; set; }
-    /// <summary>The overlay also shows how the SPM went in the best run.</summary>
-    public bool OverlayPace { get; set; } = true;
-    public bool OverlayAccuracy { get; set; } = true;
-    /// <summary>What the overlay does while the run is on pace for a new best.</summary>
-    public bool OverlayEffects { get; set; } = true;
-    /// <summary>The numbers stay where they are, instead of at the height of their lines.</summary>
-    public bool OverlayFixed { get; set; }
+    /// <summary>The first one is the default, which can't be renamed or deleted.</summary>
+    public List<OverlayLook> Overlays { get; set; } = new() { new OverlayLook() };
+
+    /// <summary>Shows one of the overlays on top of the game.</summary>
+    public bool ScreenOn { get; set; }
+    /// <summary>Id of that overlay.</summary>
+    public int ScreenOverlay { get; set; } = 1;
+    public ScreenPlace ScreenPlace { get; set; } = ScreenPlace.Top;
+    public ScreenSize ScreenSize { get; set; } = ScreenSize.Medium;
+    /// <summary>The percentage of a run after which it fades out until the end, or null for never.</summary>
+    public int? ScreenFade { get; set; }
+
+    [JsonIgnore] public OverlayLook ScreenLook => Overlays.FirstOrDefault(o => o.Id == ScreenOverlay) ?? Overlays[0];
 
     [JsonIgnore] public Profile Default => Profiles[0];
 
@@ -68,24 +80,27 @@ public class Settings
     /// <summary>Takes over keybinds from the settings used before, for profiles of the same name. They belong to a PC, not to an exported file.</summary>
     public void KeepKeys(Settings before)
     {
-        (AlertsKey, MusicKey) = (before.AlertsKey, before.MusicKey);
+        (AlertsKey, MusicKey, OverlayKey) = (before.AlertsKey, before.MusicKey, before.OverlayKey);
         foreach (var profile in Profiles) profile.Key = before.Find(profile.Name)?.Key;
     }
 
-    /// <summary>Gives a keybind to a profile, or to the alerts or the music if that is null, and takes it from whatever had it.</summary>
+    /// <summary>Gives a keybind to a profile, or to a switch if that is null, and takes it from whatever had it.</summary>
     /// <returns>What it was taken from, or null.</returns>
-    public string? Bind(Hotkey? key, Profile? profile, bool music = false)
+    public string? Bind(Hotkey? key, Profile? profile, Switchable which = Switchable.Alerts)
     {
         string? taken = null;
         if (key != null)
         {
-            if ((profile != null || music) && Hotkey.Parse(AlertsKey) == key) (AlertsKey, taken) = (null, "Toggle alerts");
-            if (!music && Hotkey.Parse(MusicKey) == key) (MusicKey, taken) = (null, "Toggle music");
+            bool Taken(string? its, Switchable of) => (profile != null || which != of) && Hotkey.Parse(its) == key;
+            if (Taken(AlertsKey, Switchable.Alerts)) (AlertsKey, taken) = (null, "Toggle alerts");
+            if (Taken(MusicKey, Switchable.Music)) (MusicKey, taken) = (null, "Toggle music");
+            if (Taken(OverlayKey, Switchable.Overlay)) (OverlayKey, taken) = (null, "Toggle on-screen overlay");
             foreach (var other in Profiles.Where(p => p != profile && Hotkey.Parse(p.Key) == key)) (other.Key, taken) = (null, other.Name);
         }
-        if (music) MusicKey = key?.ToString();
-        else if (profile == null) AlertsKey = key?.ToString();
-        else profile.Key = key?.ToString();
+        if (profile != null) profile.Key = key?.ToString();
+        else if (which == Switchable.Music) MusicKey = key?.ToString();
+        else if (which == Switchable.Overlay) OverlayKey = key?.ToString();
+        else AlertsKey = key?.ToString();
         return taken;
     }
 
@@ -109,6 +124,17 @@ public class Settings
         foreach (var scenario in ScenariosUsing(profile)) ScenarioProfiles.Remove(scenario);
         Profiles.Remove(profile);
     }
+
+    public OverlayLook AddOverlay(OverlayLook source, string name)
+    {
+        var overlay = source.Copy(Overlays.Max(o => o.Id) + 1, name);
+        Overlays.Add(overlay);
+        return overlay;
+    }
+
+    /// <summary>Gives an overlay the look that a new one has.</summary>
+    public OverlayLook ResetOverlay(OverlayLook overlay) =>
+        Overlays[Overlays.IndexOf(overlay)] = new OverlayLook().Copy(overlay.Id, overlay.Name);
 
     /// <summary>Holds settings.json and the sounds folder.</summary>
     public static string Folder { get; set; } = Path.Combine(
@@ -190,6 +216,8 @@ public class Settings
         settings.Profiles = settings.Profiles?.Where(p => p?.Triggers != null).ToList() ?? new();
         settings.ScenarioProfiles ??= new();
         if (settings.Profiles.Count == 0) settings.Profiles.Add(new Profile());
+        settings.Overlays = settings.Overlays?.Where(o => o != null).DistinctBy(o => o.Id).OrderBy(o => o.Id).ToList() ?? new();
+        if (settings.Overlays.FirstOrDefault()?.Id != 1) settings.Overlays.Insert(0, new OverlayLook());
         return settings;
     }
 

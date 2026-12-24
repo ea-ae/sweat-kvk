@@ -105,6 +105,21 @@ public static class StatsHistory
         return lengths.Count > 0 && lengths.Max() - lengths.Min() <= 1 ? lengths.Min() : null; // saving can take it into the next second
     }
 
+    /// <summary>How a finished run came out: when it ended, its final SPM and its accuracy. Null if the file can't be read.</summary>
+    public static (DateTime End, double Spm, double? Accuracy)? Result(string file)
+    {
+        var stamp = FileName.Match(Path.GetFileName(file)).Groups["end"].Value;
+        if (!DateTime.TryParseExact(stamp, "yyyy.MM.dd-HH.mm.ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out var end)) return null;
+        try
+        {
+            var csv = File.ReadAllText(file);
+            if (ParseSpm(csv, stamp) is not { } spm) return null;
+            bool counted = int.TryParse(Field(csv, "Hit Count"), out int hits) & int.TryParse(Field(csv, "Miss Count"), out int misses);
+            return (end, spm, counted && hits + misses > 0 ? 100.0 * hits / (hits + misses) : null);
+        }
+        catch (IOException) { return null; }
+    }
+
     static double? TryReadSpm(string path)
     {
         try

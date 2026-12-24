@@ -1,3 +1,4 @@
+using System.Drawing;
 using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
@@ -14,7 +15,7 @@ public class OverlayTests
     /// <summary>Plays a run from its start, with eight readings a second.</summary>
     void Play(Overlay overlay, int seconds, Func<double, int?> spm, double? best = 1000, double? accuracy = 90)
     {
-        overlay.Follow("a", best, null, new());
+        overlay.Follow("a", best, null);
         for (int i = 0; i < seconds * 8; i++, _now += 0.125)
         {
             var reading = new Reading(_session + i / 8, spm(i / 8.0), i / 8, i / 4, accuracy);
@@ -45,7 +46,7 @@ public class OverlayTests
 
         using var other = new Overlay();
         var monitor = new RunMonitor();
-        other.Follow("a", 1000, null, new());
+        other.Follow("a", 1000, null);
         for (double t = 0; t < 10; t += 0.125)
         {
             var reading = new Reading(100 + (int)t, 900 + (int)t, (int)t, (int)(t * 2), 95.5);
@@ -131,11 +132,11 @@ public class OverlayTests
         for (int i = 0; i < 80; i++, _now += 0.125)
         {
             _monitor.Feed(last, _now, Array.Empty<Trigger>());
-            overlay.Follow("a", 1100, null, new()); // the game saved the run, which is the best now
+            overlay.Follow("a", 1100, null); // the game saved the run, which is the best now
             overlay.Feed(_monitor, last, _now);
         }
         Assert.Equal(before, overlay.State);
-        overlay.Follow("b", null, null, new());
+        overlay.Follow("b", null, null);
         Assert.Equal("null", overlay.State);
     }
 
@@ -145,28 +146,81 @@ public class OverlayTests
         using var overlay = new Overlay();
         Assert.Equal("null", overlay.State);
         var pace = new[] { (0.98, 5000.0), (2.98, 900.0), (3.98, 950.0) };
-        overlay.Follow("a", 1000, pace, new());
+        overlay.Follow("a", 1000, pace);
         var state = Read(overlay);
         Assert.Equal((1000, JsonValueKind.Null, 0), (state.GetProperty("best").GetInt32(), state.GetProperty("spm").ValueKind, Seconds(state).Length));
         Assert.Equal(new[] { 900.0, 950.0 }, state.GetProperty("pace").EnumerateArray().Select(p => p[1].GetDouble()));
-        overlay.Follow("a", 1000, pace, new(Pace: false));
-        Assert.Equal(JsonValueKind.Null, Read(overlay).GetProperty("pace").ValueKind);
-        overlay.Follow(null, null, null, new()); // the game was closed
+        overlay.Follow(null, null, null); // the game was closed
         Assert.Equal("null", overlay.State);
     }
 
     [Fact]
-    public void LeavesOutWhatIsOff()
+    public void ShowsTheSavedResultOfTheRunItSaw()
     {
         using var overlay = new Overlay();
-        Play(overlay, 10, _ => 900);
-        Assert.Equal((90.0, true), (Read(overlay).GetProperty("accuracy").GetDouble(), Read(overlay).GetProperty("effects").GetBoolean()));
-        overlay.Follow("a", 1000, null, new(Accuracy: false, Effects: false, Fixed: true)); // in the middle of a run
-        var state = Read(overlay);
-        Assert.Equal((JsonValueKind.Null, false, true), (state.GetProperty("accuracy").ValueKind, state.GetProperty("effects").GetBoolean(), state.GetProperty("fixed").GetBoolean()));
-        Assert.All(state.GetProperty("points").EnumerateArray(), p => Assert.Equal(JsonValueKind.Null, p[2].ValueKind));
+        Play(overlay, 20, _ => 900);
+        var end = DateTime.Now;
+        var before = overlay.State;
+        overlay.Finish(end.AddMinutes(-1), 700, 50); // of an earlier run
+        Assert.Equal(before, overlay.State);
+        overlay.Finish(end, 912.4, 91.5);
+        Assert.Equal((912, 91.5), (Read(overlay).GetProperty("spm").GetInt32(), Read(overlay).GetProperty("accuracy").GetDouble()));
+        Play(overlay, 1, _ => 900); // the next run has begun
+        Assert.Empty(Seconds(Read(overlay)));
+        overlay.Finish(end, 912.4, 91.5);
+        Assert.Empty(Seconds(Read(overlay)));
     }
 
+    [Fact]
+    public void ReadsHowARunCameOut()
+    {
+        var file = Path.Combine(Path.GetTempPath(), "a - Challenge - 2026.12.24-23.39.20 Stats.csv");
+        File.WriteAllText(file, "Hit Count:,131\r\nMiss Count:,15\r\nScore:,1240.88208\r\nChallenge Start:,23:38:20.758\r\nPause Duration:,0\r\n");
+        try
+        {
+            var (end, spm, accuracy) = StatsHistory.Result(file)!.Value;
+            Assert.Equal((new DateTime(2026, 12, 24, 23, 39, 20), 1240.88, 89.73), (end, Math.Round(spm, 2), Math.Round(accuracy!.Value, 2)));
+        }
+        finally { File.Delete(file); }
+        Assert.Null(StatsHistory.Result(file));
+    }
+
+    [Theory]
+    [InlineData(ScreenPlace.TopLeft, 100 + 29, 50 + 29)]
+    [InlineData(ScreenPlace.Top, 100 + 1000, 50 + 29)]
+    [InlineData(ScreenPlace.BottomRight, 100 + 2560 - 29 - 561, 50 + 1440 - 29 - 230)]
+    public void SitsAtAnEdgeOfTheGame(ScreenPlace place, int x, int y)
+    {
+        var bounds = ScreenOverlay.BoundsIn(new Rectangle(100, 50, 2560, 1440), place, ScreenSize.Medium);
+        Assert.Equal(new Size(561, 230), bounds.Size);
+        Assert.True(Math.Abs(bounds.X - x) <= 1 && Math.Abs(bounds.Y - y) <= 1, bounds.ToString());
+    }
+
+    [Fact]
+    public void GivesTheOverlayAKeybind()
+    {
+        var settings = new Settings();
+        var key = Hotkey.Parse("Ctrl+F9");
+        settings.Bind(key, null, Switchable.Overlay);
+        Assert.Equal("Toggle on-screen overlay", settings.Bind(key, null));
+        Assert.Equal((null, "Ctrl+F9"), (settings.OverlayKey, settings.AlertsKey));
+        settings.ScreenOverlay = 7; // which was deleted
+        Assert.Same(settings.Overlays[0], settings.ScreenLook);
+    }
+
+    [Fact]
+    public void KeepsADefaultOverlayThatCanBeReset()
+    {
+        var settings = Settings.Parse("{\"Overlays\":[]}");
+        var first = Assert.Single(settings.Overlays);
+        Assert.Equal((1, "Default", Overlay.Address), (first.Id, first.Name, first.Url));
+        first.Style = OverlayStyle.Keys;
+        var second = settings.AddOverlay(first, "Desktop");
+        Assert.Equal((2, OverlayStyle.Keys, Overlay.Address + "2"), (second.Id, second.Style, second.Url));
+        settings.ResetOverlay(first);
+        Assert.Equal((OverlayStyle.Lines, OverlayStyle.Keys), (settings.Overlays[0].Style, settings.Overlays[1].Style));
+        Assert.Equal(settings.ToJson(), Settings.Parse(settings.ToJson()).ToJson());
+    }
     // As the game writes them: a header, and per second a number of shots and the score gained.
     static byte[] Performance(params (float Second, float Gained)[] moments)
     {
@@ -204,10 +258,20 @@ public class OverlayTests
         using (var overlay = Overlay.Open(address))
         {
             Assert.Contains("<canvas>", await client.GetStringAsync(address));
-            Assert.Equal("null", await client.GetStringAsync(address + "state"));
+            Assert.Equal("{\"look\":{},\"fade\":0,\"data\":null}", await client.GetStringAsync(address + "state"));
             Assert.NotEmpty((await client.GetAsync(address + "state")).Headers.GetValues("X-Page").Single());
             Play(overlay, 10, _ => 900);
-            Assert.Equal(overlay.State, await client.GetStringAsync(address + "state"));
+            overlay.Dress(new[] { new OverlayLook(), new OverlayLook { Id = 2, Style = OverlayStyle.Panel } });
+            async Task<string> Style(string path) => JsonDocument.Parse(await client.GetStringAsync(address + path)).RootElement.GetProperty("look").GetProperty("style").GetString()!;
+            Assert.Equal(new[] { "lines", "lines", "panel", "lines" }, new[] { await Style("state"), await Style("state/"), await Style("state/2"), await Style("state/9") });
+            Assert.EndsWith($"\"data\":{overlay.State}}}", await client.GetStringAsync(address + "state/2"));
+            overlay.ScreenFade = 50;
+            async Task<int> Fade(string path) => JsonDocument.Parse(await client.GetStringAsync(address + path)).RootElement.GetProperty("fade").GetInt32();
+            Assert.Equal((0, 50), (await Fade("state/"), await Fade("state/?screen"))); // never in OBS
+            overlay.ForObs = false;
+            Assert.EndsWith("null}", await client.GetStringAsync(address + "state/"));
+            Assert.EndsWith($"\"data\":{overlay.State}}}", await client.GetStringAsync(address + "state/?screen"));
+            Assert.Contains("<canvas>", await client.GetStringAsync(address + "2"));
             Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync(address + "settings.json")).StatusCode);
             Assert.Throws<IOException>(() => Overlay.Open(address));
         }

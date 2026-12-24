@@ -129,7 +129,7 @@ public class LiveMusicTests
         var settings = new Settings();
         var key = Hotkey.Parse("Ctrl+F9");
         settings.Bind(key, null);
-        Assert.Equal("Toggle alerts", settings.Bind(key, null, music: true));
+        Assert.Equal("Toggle alerts", settings.Bind(key, null, Switchable.Music));
         Assert.Null(settings.AlertsKey);
         Assert.Equal("Ctrl+F9", settings.MusicKey);
         Assert.Equal("Toggle music", settings.Bind(key, settings.Default));

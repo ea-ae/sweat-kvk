@@ -10,14 +10,16 @@
 <script>
 // Drawn in units of this size and scaled to the browser source, whatever that is.
 const W = 560, H = 230;
-const LEFT = 12, RIGHT = 350, TOP = 40, BOTTOM = 196; // the graph
-const COLUMN = 372, FIXED = 100; // where the numbers are, and the height of SPM if that doesn't change
+const AREAS = { lines: [12, 392, 40, 196], panel: [48, 512, 104, 208], keys: [12, 540, 108, 202] }; // of the graph: left, right, top, bottom
+const COLUMN = 414; // where the numbers stay once the lines have reached the right
+const FIXED = { accuracy: 62, spm: 100, pb: 138 }; // their heights if they don't move
+const LOOK = { style: 'lines', pace: true, accuracy: true, fixed: false, lead: true, glint: true, shine: false, sparks: false, pulse: false };
 const LEAN = 0.25;   // how far the numbers lean, like the keys of the input-overlay presets
 const FIRST = 3;     // SPM means nothing before this second
-const CYAN = '#5fe0f2', GREY = '#cfd2d8', EDGE = '#34353c';
+const CYAN = '#5fe0f2', GREY = '#cfd2d8', EDGE = '#34353c', WHITE = '#f1f1ec', BACK = 'rgba(38,39,47,0.72)';
 
 const canvas = document.querySelector('canvas'), g = canvas.getContext('2d');
-let state = null, heardAt = -1e9;
+let state = null, heardAt = -1e9, fade = 0; // the percentage of a run after which to fade out, on the screen
 let shown = null; // what is on screen now, which glides to the state
 
 const clamp = (v, low, high) => Math.max(low, Math.min(high, v));
@@ -71,16 +73,29 @@ function text(value, x, y, size, fill) {
   return width;
 }
 
-const widest = {};
-/** How wide a digit can get at a size. */
-function digits(size) {
-  if (widest[size]) return widest[size];
+function widthOf(value, size) {
   g.save();
   g.font = `700 ${size}px Bahnschrift, "Arial Narrow", sans-serif`;
   g.fontStretch = 'condensed';
-  widest[size] = Math.max(...[...'0123456789'].map(d => g.measureText(d).width));
+  const width = g.measureText(value).width;
   g.restore();
-  return widest[size];
+  return width;
+}
+
+const centred = (value, x, y, size, fill) => text(value, x - widthOf(value, size) / 2, y, size, fill);
+
+/** A leaning box like a key, from its left bottom corner. */
+function key(x, top, width, bottom) {
+  const path = new Path2D(), lean = (bottom - top) * LEAN, corners = [[x + lean, top], [x + lean + width, top], [x + width, bottom], [x, bottom]];
+  const near = (p, q) => { const d = Math.hypot(q[0] - p[0], q[1] - p[1]); return [p[0] + (q[0] - p[0]) * 5 / d, p[1] + (q[1] - p[1]) * 5 / d]; };
+  corners.forEach((p, i) => {
+    path[i ? 'lineTo' : 'moveTo'](...near(p, corners[(i + 3) % 4]));
+    path.quadraticCurveTo(...p, ...near(p, corners[(i + 1) % 4]));
+  });
+  path.closePath();
+  g.fillStyle = BACK;
+  g.fill(path);
+  return path;
 }
 
 /** Points without their jitter: each the average of those up to a second and a half around it. The ends stay what they are. */
@@ -97,14 +112,6 @@ function soft(points, column) {
 function trace(points) {
   const path = new Path2D();
   points.forEach(([x, y], i) => path[i ? 'lineTo' : 'moveTo'](x, y));
-  return path;
-}
-
-/** The same with rounded corners: from the middle of one piece to that of the next, around the point between them. */
-function corner(a, b, c) {
-  const path = new Path2D();
-  path.moveTo((a[0] + b[0]) / 2, (a[1] + b[1]) / 2);
-  path.quadraticCurveTo(b[0], b[1], (b[0] + c[0]) / 2, (b[1] + c[1]) / 2);
   return path;
 }
 
@@ -144,11 +151,147 @@ function lead(s, v, x, y, points) {
   g.restore();
 }
 
+/** The part of a line between two distances from its end. */
+function piece(at, from, to) {
+  const out = [];
+  let gone = 0;
+  for (let i = at.length - 1; i > 0 && gone < to; i--) {
+    const [a, b] = [at[i], at[i - 1]], length = Math.hypot(a[0] - b[0], a[1] - b[1]) || 0.001;
+    const on = d => [a[0] + (b[0] - a[0]) * d / length, a[1] + (b[1] - a[1]) * d / length];
+    if (gone + length >= from) out.push(on(clamp(from - gone, 0, length)), on(clamp(to - gone, 0, length)));
+    gone += length;
+  }
+  return out;
+}
+
+/** A glint that runs along the line to its end. */
+function shine(at, v) {
+  const from = 210 - (v.clock % 1.5) / 1.1 * 260;
+  g.globalAlpha = 0.22 * v.record;
+  for (let i = 0; i < 6; i++) {
+    const part = piece(at, Math.max(0, from + i * 5), Math.max(0, from + 60 - i * 5));
+    if (part.length > 1 && from + 60 - i * 5 > 0) stroke(trace(part), '#fffef2', 4.5);
+  }
+  g.globalAlpha = 1;
+}
+
+let chips = [];
+/** Small slanted chips that come off the end of the line. */
+function sparks([x, y], v) {
+  v.due = (v.due || 0) + v.dt * 16 * v.record;
+  for (; v.due > 1; v.due--) chips.push({ x, y, dx: -25 - Math.random() * 60, dy: (Math.random() - 0.6) * 80, size: 3 + Math.random() * 4, age: 0, life: 0.5 + Math.random() * 0.5 });
+  for (const c of chips) {
+    c.age += v.dt; c.x += c.dx * v.dt; c.y += c.dy * v.dt; c.dy += 50 * v.dt;
+    g.globalAlpha = clamp(1 - c.age / c.life, 0, 1) * v.record;
+    g.fillStyle = c.size > 5 ? '#fff3b0' : '#ffc107';
+    g.beginPath(); g.moveTo(c.x + c.size * 0.4, c.y - c.size); g.lineTo(c.x + c.size, c.y - c.size); g.lineTo(c.x + c.size * 0.4, c.y + c.size * 0.6); g.lineTo(c.x - c.size * 0.3, c.y + c.size * 0.6); g.fill();
+  }
+  chips = chips.filter(c => c.age < c.life);
+  g.globalAlpha = 1;
+}
+
+/** Slanted frames, like the keys, that open up from the end of the line. */
+function pulse([x, y], v) {
+  for (const shift of [0, 0.5]) {
+    const k = (v.clock / 1.6 + shift) % 1, r = 6 + k * 17;
+    g.save();
+    g.translate(x, y); g.transform(1, 0, -LEAN, 1, 0, 0);
+    g.globalAlpha = (1 - k) * 0.9 * v.record; g.strokeStyle = '#ffd34d'; g.lineWidth = 2.2 * (1 - k) + 0.4;
+    g.beginPath(); g.roundRect(-r, -r * 0.8, r * 2, r * 1.6, 3); g.stroke();
+    g.restore();
+  }
+}
+
 /** A light band that passes over the number. */
 function glint(color, clock) {
   const at = (clock % 2) / 1.1 * 190 - 40, band = g.createLinearGradient(at - 22, 0, at + 22, 12);
   band.addColorStop(0, color); band.addColorStop(0.5, '#fffdf0'); band.addColorStop(1, color);
   return band;
+}
+
+/** Heights for labels that move apart as little as possible, from top to bottom. Each has the height it wants, half its own and a weight. */
+function fit(labels) {
+  let below = 0;
+  const offsets = labels.map((l, i) => below += i ? labels[i - 1].half + l.half : 0), groups = [];
+  labels.forEach((l, i) => {
+    let group = { sum: (l.want - offsets[i]) * l.weight, weight: l.weight, count: 1 };
+    while (groups.length && groups[groups.length - 1].sum / groups[groups.length - 1].weight > group.sum / group.weight) {
+      const above = groups.pop(); // they would touch, so from here on they move together
+      group = { sum: above.sum + group.sum, weight: above.weight + group.weight, count: above.count + group.count };
+    }
+    groups.push(group);
+  });
+  const highest = labels[0].half + 2, lowest = H - 2 - labels[labels.length - 1].half - below;
+  return groups.flatMap(q => Array(q.count).fill(clamp(q.sum / q.weight, highest, lowest))).map((height, i) => height + offsets[i]);
+}
+
+/** The numbers, each to the right of the end of its own line. */
+function numbersAtLines(s, v, glide, end, heights, colour) {
+  const { look } = s, spm = String(Math.round(s.spm)), size = spm.length > 4 ? 42 : 52, x = look.fixed ? COLUMN : Math.min(end + 16, COLUMN);
+  const labels = { spm: { want: heights.spm, half: 20, weight: 4 } };
+  if (heights.accuracy != null) labels.accuracy = { want: heights.accuracy, half: 13, weight: 1 };
+  // The PB is at the end of its own line, so it only has to make room once the others are there.
+  const near = heights.pb != null && x + Math.max(widthOf('0', size) * spm.length, 62) + 14 > COLUMN;
+  if (near) labels.pb = { want: heights.pb, half: 11, weight: 1.5 };
+
+  // They are in the order of the lines. Two only change places once their lines have clearly crossed, or stay crossed for a while.
+  v.order = (v.order || []).filter(n => labels[n]);
+  for (const n of Object.keys(labels).filter(n => !v.order.includes(n)).sort((a, b) => labels[a].want - labels[b].want)) {
+    const i = v.order.findIndex(o => labels[o].want > labels[n].want);
+    v.order.splice(i < 0 ? v.order.length : i, 0, n);
+  }
+  v.crossed ??= {};
+  for (let i = 1; i < v.order.length; i++) {
+    const [a, b] = [v.order[i - 1], v.order[i]], by = labels[a].want - labels[b].want, pair = [a, b].sort().join();
+    v.crossed[pair] = by > 2 ? (v.crossed[pair] || 0) + v.dt : 0;
+    if (by > (pair === 'pb,spm' ? 22 : 34) || v.crossed[pair] > (pair === 'pb,spm' ? 0.4 : 5)) { [v.order[i - 1], v.order[i]] = [b, a]; v.crossed[pair] = 0; }
+  }
+  const fitted = look.fixed ? null : fit(v.order.map(n => labels[n]));
+  const targets = look.fixed ? { ...FIXED } : { pb: heights.pb };
+  if (fitted) v.order.forEach((n, i) => targets[n] = fitted[i]);
+  v.at ??= {};
+  for (const n of ['spm', 'accuracy', 'pb']) v.at[n] = targets[n] == null ? null : glide(v.at[n] ?? targets[n], targets[n], 12);
+
+  // Those that pass each other are out of sight for that moment, except SPM.
+  const seen = n => Math.min(1, ...v.order.filter(o => o !== n && labels[n]).map(o => clamp((Math.abs(v.at[n] - v.at[o]) / (labels[n].half + labels[o].half) - 0.72) / 0.2, 0, 1)));
+  if (heights.pb != null) { g.globalAlpha = look.fixed ? 1 : seen('pb'); text('PB ' + Math.round(s.best), COLUMN, v.at.pb, 25, GREY); }
+  if (labels.accuracy) { g.globalAlpha = look.fixed ? 1 : seen('accuracy'); text((s.accuracy ?? v.accuracy).toFixed(1) + '%', x, v.at.accuracy, 27, CYAN); }
+  g.globalAlpha = 1;
+  text(spm, x, v.at.spm, size * (1 + 0.05 * v.pop), colour);
+}
+
+/** The numbers above the graph, for the other styles. */
+function numbersAbove(s, v, color, lit) {
+  const { look } = s, running = s.spm != null, spm = running ? String(Math.round(s.spm)) : '-', pb = s.best ? String(Math.round(s.best)) : '-';
+  const accuracy = running && v.accuracy != null ? (s.accuracy ?? v.accuracy).toFixed(1) + '%' : '-', ink = running ? color : GREY;
+  if (look.style === 'panel') {
+    const next = 52 + widthOf('0'.repeat(spm.length), 64);
+    text(spm, 44, 42, 64 * (1 + 0.05 * v.pop), lit && look.glint ? glint(ink, v.clock) : ink);
+    text('PB ' + pb, next + 7, 27, 24, GREY);
+    text('SPM', next, 55, 24, WHITE);
+    if (!look.accuracy) return;
+    text('ACC', 548 - widthOf('ACC', 21), 22, 21, WHITE);
+    text(accuracy, 541 - widthOf(accuracy, 34), 52, 34, CYAN);
+    return;
+  }
+  const tiles = look.accuracy ? [[4, 200, 'SPM', spm, ink], [212, 158, 'PB', pb, GREY], [378, 158, 'ACC', accuracy, CYAN]] : [[4, 274, 'SPM', spm, ink], [286, 250, 'PB', pb, GREY]];
+  for (const [x, width, name, value, fill] of tiles) {
+    const box = key(x, 6, width, 80), middle = x + width / 2 + 9, held = lit && name === 'SPM';
+    if (held) { // like a key that is held down
+      g.save();
+      g.clip(box);
+      g.globalAlpha = v.record; g.fillStyle = '#eeb211'; g.fillRect(0, 0, W, 90);
+      if (look.glint) {
+        const at = (v.clock % 2.6) / 1.3 * (width + 90) - 40;
+        g.globalAlpha = 0.35 * v.record; g.fillStyle = '#fff6cf';
+        g.beginPath(); g.moveTo(at + 22, 0); g.lineTo(at + 48, 0); g.lineTo(at + 26, 90); g.lineTo(at, 90); g.fill();
+      }
+      g.restore();
+    }
+    stroke(box, WHITE, 2);
+    centred(name, middle + 6, 22, 18, WHITE);
+    centred(value, middle - 3, 54, name === 'SPM' ? 46 * (1 + 0.05 * v.pop) : 38, held && v.record > 0.5 ? '#fffdf4' : fill);
+  }
 }
 
 function draw(s, v, glide) {
@@ -159,6 +302,10 @@ function draw(s, v, glide) {
   const scale = Math.min(w / W, h / H);
   g.setTransform(scale, 0, 0, scale, 0, 0);
   g.lineJoin = g.lineCap = 'round';
+
+  const { look } = s, [LEFT, RIGHT, TOP, BOTTOM] = AREAS[look.style];
+  if (look.style === 'panel') stroke(key(4, 82, 518, 224), WHITE, 2);
+  if (look.style === 'keys') { const base = trace([[6, 222], [548, 222]]); stroke(base, EDGE, 5); stroke(base, WHITE, 2); }
 
   // The width is the length of the PB run, or a minute if that isn't known.
   const x = t => LEFT + (RIGHT - LEFT) * clamp((t - FIRST) / (v.span - FIRST), 0, 1);
@@ -177,41 +324,29 @@ function draw(s, v, glide) {
       stroke(curve([...done.map(p => [x(p[0]), y(p[1])]), now]), '#fff', 2.25);
     }
   }
-  const yBest = () => y(s.pace ? s.pace[s.pace.length - 1][1] : s.best);
+  const yBest = s.best ? y(s.pace ? s.pace[s.pace.length - 1][1] : s.best) : null;
   if (s.spm == null) { // no run yet
-    if (s.best) text('PB ' + Math.round(s.best), COLUMN, v.yPb = s.fixed ? FIXED + 38 : yBest(), 25, GREY);
+    if (look.style !== 'lines') numbersAbove(s, v, GREY, false);
+    else if (s.best) text('PB ' + Math.round(s.best), COLUMN, (v.at ??= {}).pb = look.fixed ? FIXED.pb : yBest, 25, GREY);
     return;
   }
   const spm = soft([...v.trail, [v.time, v.spm]], 1), at = spm.map(p => [x(p[0]), y(p[1])]), last = spm.length - 1;
-  const color = gold(v.ahead, v.record), effects = s.effects !== false && v.record > 0.01;
-  if (effects) lead(s, v, x, y, spm);
+  const color = gold(v.ahead, v.record), lit = v.record > 0.01;
+  if (lit && look.lead) lead(s, v, x, y, spm);
   stroke(curve(at), EDGE, 7.5); stroke(curve(at), color, 4.5);
+  if (lit && look.shine) shine(at, v);
   if (v.accuracy != null) {
     const line = curve(soft([...v.trail.filter(p => p[2] != null), [v.time, 0, v.accuracy]], 2).map(p => [x(p[0]), yAccuracy(p[2])]));
     stroke(line, EDGE, 4.5); stroke(line, CYAN, 2.5);
   }
   const end = x(v.time);
   if (v.accuracy != null) dot(end, yAccuracy(v.accuracy), 4.5, CYAN);
+  if (lit && look.pulse) pulse(at[last], v);
   dot(end, y(v.spm), 7, color);
+  if (lit && look.sparks) sparks(at[last], v);
 
-  // SPM is at the height where its line ends, so that says how the run stands. The PB is where its own line ends, and gives way:
-  // above SPM while it is ahead, below once it was overtaken. Or they all stay where they are.
-  const ySpm = s.fixed ? FIXED : clamp(y(v.spm), 26, H - 26);
-  if (s.best) {
-    // The higher number is always on top. If they are nearly the same, only once it stays that way for a moment.
-    const over = s.spm >= s.best;
-    v.doubt = over === v.over ? 0 : (v.doubt || 0) + v.dt;
-    if (v.over == null || v.doubt > (Math.abs(s.spm - s.best) > s.best * 0.01 ? 0 : 0.5)) v.over = over;
-    const yPb = s.fixed || v.over ? Math.max(s.fixed ? 0 : yBest(), ySpm + 38) : Math.min(yBest(), ySpm - 38);
-    v.yPb = glide(v.yPb ?? yPb, yPb, 10);
-    g.globalAlpha = clamp((Math.abs(v.yPb - ySpm) - 29) / 7, 0, 1); // out of sight while they pass each other
-    text('PB ' + Math.round(s.best), COLUMN, v.yPb, 25, GREY);
-    g.globalAlpha = 1;
-  }
-  // Accuracy leaves room for the widest digits, so that it doesn't move with every number.
-  const number = String(Math.round(s.spm)), size = number.length > 4 ? 42 : 52;
-  text(number, COLUMN, ySpm, size * (1 + 0.06 * v.pop), effects ? glint(color, v.clock) : color);
-  if (v.accuracy != null) text((s.accuracy ?? v.accuracy).toFixed(1) + '%', COLUMN + digits(size) * number.length + 11, ySpm + size * 0.13, 27, CYAN);
+  if (look.style !== 'lines') numbersAbove(s, v, color, lit);
+  else numbersAtLines(s, v, glide, end, { spm: y(v.spm), accuracy: v.accuracy == null ? null : yAccuracy(v.accuracy), pb: yBest }, lit && look.glint ? glint(color, v.clock) : color);
 }
 
 let before = performance.now();
@@ -219,7 +354,8 @@ function frame(now) {
   const dt = Math.min(0.1, (now - before) / 1000);
   before = now;
   const glide = (from, to, speed) => from + (to - from) * (1 - Math.exp(-dt * speed));
-  canvas.style.opacity = state && now - heardAt < 3000 ? 1 : 0; // hidden if the app was closed or there is no run
+  const faded = fade && state && shown && shown.run === state.run && !state.finished && shown.time >= (state.length || shown.span) * fade / 100;
+  canvas.style.opacity = state && now - heardAt < 3000 && !faded ? 1 : 0; // hidden if the app was closed or there is no run
   if (state) {
     const s = state;
     if (s.pace && !s.soft) [s.pace, s.soft] = [soft(s.pace, 1), true];
@@ -228,7 +364,7 @@ function frame(now) {
     const span = () => Math.max(s.pace ? s.pace[s.pace.length - 1][0] : 60, shown.time);
     if (!shown || shown.run !== s.run || shown.running !== running) {
       const view = shown || { low, high, lowAccuracy };
-      shown = { run: s.run, running, low: view.low, high: view.high, lowAccuracy, yPb: view.yPb, time: second, pace: 1, spm: s.spm, nearSpm: s.spm, accuracy: s.accuracy, nearAccuracy: s.accuracy, trail: [], ahead: 0, record: 0, pop: 0, state: [0, 0] };
+      shown = { run: s.run, running, low: view.low, high: view.high, lowAccuracy, at: view.at, order: view.order, time: second, pace: 1, spm: s.spm, nearSpm: s.spm, accuracy: s.accuracy, nearAccuracy: s.accuracy, trail: [], ahead: 0, record: 0, pop: 0, state: [0, 0] };
       for (const [time, spm, accuracy] of s.points.slice(0, -1)) shown.trail.push([time, spm, accuracy, ...(shown.state = standing(s, time, spm, shown.state))]);
       [shown.ahead, shown.record] = shown.state;
       shown.span = view.span || span();
@@ -252,7 +388,7 @@ function frame(now) {
     if (running) {
       const before = v.state;
       v.state = standing(s, v.time, v.spm, before);
-      if (v.state[1] > before[1] && s.effects !== false) v.pop = 1; // a short nod, once
+      if (v.state[1] > before[1] && s.look.glint) v.pop = 1; // a short nod, once
     }
     v.pop = glide(v.pop, 0, 5);
     v.ahead = glide(v.ahead, v.state[0], 5);
@@ -267,13 +403,23 @@ function frame(now) {
   requestAnimationFrame(frame);
 }
 
+/** What the app knows, with only the parts that this overlay shows. */
+const dress = (data, look) => ({ ...data, look, pace: look.pace ? data.pace : null, accuracy: look.accuracy ? data.accuracy : null,
+  points: look.accuracy ? data.points : data.points.map(p => [p[0], p[1], null]) });
+
+const query = new URLSearchParams(location.search);
+let look = LOOK;
 let page = null; // which version of this page the app has
 async function listen() {
   try {
-    const answer = await fetch('state', { cache: 'no-store' }), next = await answer.json();
+    const answer = await fetch('/state' + location.pathname + (query.has('screen') ? '?screen' : ''), { cache: 'no-store' }), next = await answer.json();
     page ??= answer.headers.get('X-Page');
     if (page !== answer.headers.get('X-Page')) { location.reload(); return; } // the app was updated
-    if (next) [state, heardAt] = [next, performance.now()]; else heardAt = -1e9;
+    look = { ...LOOK, ...next.look };
+    fade = next.fade;
+    if (query.has('demo')) { } // only the look is real
+    else if (next.data) [state, heardAt] = [dress(next.data, look), performance.now()];
+    else heardAt = -1e9;
     setTimeout(listen, 30);
   } catch { setTimeout(listen, 1000); } // the app isn't open: keep trying
 }
@@ -291,14 +437,15 @@ function demo(stop) {
     const points = [];
     for (let t = FIRST; t <= end; t++) points.push([t, spm(t), accuracy(t)]);
     const last = points[points.length - 1] = [Math.floor(end), spm(end), accuracy(end)];
-    state = { run, spm: last[1], accuracy: last[2], best, points, pace };
+    state = dress({ run, spm: last[1], accuracy: last[2], best, points, pace }, look);
     heardAt = performance.now();
     setTimeout(step, 125);
   })();
 }
 
-const query = new URLSearchParams(location.search);
-if (query.has('demo')) demo(+query.get('demo')); else listen();
+if (query.has('demo')) demo(+query.get('demo'));
+if (query.has('preview')) document.body.style.background = '#2b2d36'; // in a browser, where there is no game behind it
+listen();
 requestAnimationFrame(frame);
 </script>
 </html>
