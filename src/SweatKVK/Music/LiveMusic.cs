@@ -105,6 +105,12 @@ public sealed class LiveMusic : IDisposable
                 _log(FormattableString.Invariant($"Run started {now - _started:0.00} s ago: {_scenario.Name}, best {_scenario.Best:0}, usually {_scenario.Scale?.Gap:0.0} % less, {_scenario.Length:0} s"));
             }
             if (_over) return;
+            if (!_paused && !_resumed && monitor.StartSeen && monitor.RunStartedAt != _started)
+            {
+                _log(FormattableString.Invariant($"Start corrected by {monitor.RunStartedAt - _started:0.00} s"));
+                _started = monitor.RunStartedAt;
+                _run.Corrected(_started + offset);
+            }
             _startedSound = _started + offset;
 
             double ran = Math.Max(monitor.AdvancedAt, monitor.RunStartedAt), still = now - ran; // the timer may have stood still before the run

@@ -11,6 +11,10 @@ public class RunMonitor
     const double FrozenAfter = 1.6;    // timer unchanged this long means paused or finished
     const double Rest = 0.25;          // seconds after a miss was heard before another one is checked in a hurry
     const int FreshRunShots = 3;       // so few shots means we are seeing the start of a run
+    const double FreshRunSeconds = 5;  // unless it has been going on for longer than this
+    const int Measured = 8, Agreeing = 6; // how many of the last measured starts have to be close to each other
+    const double Close = 0.3;          // seconds. A start known this well isn't moved
+    const double MostOff = 3;          // seconds that a start can have been seen too late or too early
 
     Reading? _last, _pendingTimer;
     double _lastAt, _pendingTimerAt, _advancedAt, _restartAt;
@@ -19,6 +23,10 @@ public class RunMonitor
     int _dashes; // readings in a row in which the panel had none of what a run starts without
     bool _speeds; // the panel shows KPS or TTK at all
     (double At, int Timer)? _cleared; // when those began, if the run was going on until then
+    readonly List<double> _starts = new(); // of this run, as measured lately
+    double? _ttk; // the last one read
+    bool _assumed; // the start of the run wasn't seen
+    bool _stood; // the run was paused, so the time since its start is no longer the time it ran
     readonly Dictionary<Trigger, double> _holdsSince = new();
     readonly Dictionary<Trigger, double> _firedAt = new();
     readonly HashSet<Trigger> _looping = new(), _doubted = new();
@@ -35,16 +43,16 @@ public class RunMonitor
     /// <summary>How many triggers went off in this run.</summary>
     public int Fired => _firedAt.Count;
 
-    /// <summary>Time into the current run, or null until a run's start has been seen.</summary>
+    /// <summary>Time into the current run, or null while that isn't known, as its start wasn't seen.</summary>
     public int? RunSeconds => _last?.SessionSeconds - _runStart;
 
     /// <summary>How many runs have started. Goes up when one does.</summary>
     public int Runs { get; private set; }
 
-    /// <summary>When the current run started, on the clock given to <see cref="Feed"/>.</summary>
+    /// <summary>When the current run started, on the clock given to <see cref="Feed"/>. It can be corrected during the run.</summary>
     public double RunStartedAt { get; private set; }
 
-    /// <summary>That is the moment the game started it, and not only when its first shots were seen.</summary>
+    /// <summary>That is the moment the game started it, seen or worked out, and not only when its first shots were seen.</summary>
     public bool StartSeen { get; private set; }
 
     /// <summary>When the panel's timer last went on. It stands still while a run is paused or over.</summary>
@@ -75,8 +83,11 @@ public class RunMonitor
             // A restart isn't certain until the next reading, but a timer that stands still is.
             if (_restartTimer == null) Interrupt();
             _holdsSince.Clear();
+            _starts.Clear();
+            _stood |= _advancedAt > RunStartedAt;
             return fired;
         }
+        MeasureStart(reading, now);
         bool missed = CountMisses(reading);
         var active = triggers.Where(t => t.Enabled).ToList();
         _looping.RemoveWhere(t => !t.Loop || !active.Contains(t) || RunSeconds is { } at && !t.Covers(at)); // also after switching profiles
@@ -158,6 +169,8 @@ public class RunMonitor
             }
             if (reading.SessionSeconds < _last?.SessionSeconds) StartRun(_pendingTimer.SessionSeconds, reading, _pendingTimerAt);
             _advancedAt = now;
+            _starts.Clear();
+            _stood = true;
             Interrupt();
         }
         else if (reading.SessionSeconds > _last.SessionSeconds)
@@ -175,7 +188,11 @@ public class RunMonitor
         if (reading.Shots is not { } shots) return;
         if (_shots == null)
         {
-            if (shots <= FreshRunShots) StartRun(reading.SessionSeconds, reading, now);
+            if (shots <= FreshRunShots && !(RanFor(reading) > FreshRunSeconds))
+            {
+                StartRun(reading.SessionSeconds, reading, now);
+                _assumed = true;
+            }
         }
         else if (shots < _shots && !(_kills > 0 && reading.Kills >= _kills))
         {
@@ -209,6 +226,41 @@ public class RunMonitor
     /// </summary>
     static double? SoFar(Reading reading) => reading is { Shots: 1, Ttk: > 0 and < 10 and var ttk, Kps: { } kps } && Math.Abs(1 / ttk - kps) < 0.1 ? ttk : null;
 
+    /// <summary>
+    /// How long the run has been going on: the time to kill is that divided by the kills. Rounding makes it wrong by
+    /// 0.0005 s per kill. Null without a kill, or if KPS says something else.
+    /// </summary>
+    static double? RanFor(Reading reading) =>
+        reading is { Kills: > 0 and var kills, Ttk: > 0 and var ttk } && !(Math.Abs(1 / ttk - reading.Kps ?? 0) > 0.1) ? kills * ttk : null;
+
+    /// <summary>
+    /// Finds out when the run started, also if that wasn't seen. The panel updates the time to kill about 3 times a second, and only
+    /// then it is right. Kills can be updated before it, which is wrong by a whole kill, so most of the last ones have to agree.
+    /// Misread kills can agree too, so a start that was seen only moves a little, and any other can be corrected again.
+    /// </summary>
+    void MeasureStart(Reading reading, double now)
+    {
+        bool updated = _ttk != null && reading.Ttk != null && reading.Ttk != _ttk;
+        _ttk = reading.Ttk ?? _ttk;
+        if (!updated || RanFor(reading) is not { } ran) return;
+        _starts.Add(now - ran);
+        if (_starts.Count > Measured) _starts.RemoveAt(0);
+        double start = _starts.Order().ElementAt(_starts.Count / 2);
+        if (_starts.Count(s => Math.Abs(s - start) <= Close) < Agreeing) return;
+
+        double off = Math.Abs(start - RunStartedAt);
+        bool known = _runStart != null;
+        if (known && (_stood || StartSeen && off <= Close || !_assumed && off > MostOff)) return;
+        if (!known) _stood = false; // pauses before now are left out of the measured time already
+        if (!known || off > MostOff)
+        {
+            Runs++;
+            _firedAt.Clear();
+        }
+        if (!known || off > Close) _runStart = reading.SessionSeconds - (int)Math.Round(Math.Max(0, _advancedAt - start));
+        (RunStartedAt, StartSeen, _assumed) = (start, true, !known || off > MostOff || _assumed && StartSeen);
+    }
+
     void StartRun(int sessionSeconds, Reading reading, double at)
     {
         Runs++;
@@ -216,6 +268,8 @@ public class RunMonitor
         (RunStartedAt, StartSeen) = (at - soFar, soFar > 0);
         _runStart = sessionSeconds - (int)soFar;
         _restartTimer = null;
+        _starts.Clear();
+        (_ttk, _assumed, _stood) = (null, false, false);
         _shots = reading.Shots;
         _kills = reading.Kills;
         (_misses, _lastMisses) = (0, null);

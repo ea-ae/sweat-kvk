@@ -248,6 +248,86 @@ public class RunMonitorTests
         Assert.Equal(startedAt, _monitor.RunStartedAt, 0.001);
         Assert.Equal(seen, _monitor.StartSeen);
     }
+
+    // What the panel shows after so many seconds of a run with two kills in three seconds. It updates TTK three times a second, but kills at once.
+    static Reading Panel(double ran, int session, Func<int, int>? misread = null)
+    {
+        double updated = Math.Floor(ran * 3) / 3;
+        int kills = (int)(ran / 1.5), before = (int)(updated / 1.5);
+        double? ttk = before > 0 ? Math.Round(updated / before, 3) : null;
+        return new(session, 800, misread?.Invoke(kills) ?? kills, (int)ran + 1, 90, ttk is { } t ? Math.Round(1 / t, 1) : null, ttk, 0);
+    }
+
+    [Theory]
+    [InlineData(0.1, 0.25)]
+    [InlineData(0.2, 0.3)]
+    [InlineData(0.5, 0.6)]
+    public void TheStartOfARunThatWasGoingOnAlreadyIsWorkedOut(double every, double within)
+    {
+        foreach (double opened in new[] { 8.03, 20.4, 47.77 })
+        {
+            var monitor = new RunMonitor();
+            double now = 0;
+            for (; now < 8; now += every)
+            {
+                monitor.Feed(Panel(opened + now, 500 + (int)now), now, Below900);
+                Assert.True(monitor.RunSeconds is null || Math.Abs(monitor.RunSeconds.Value - opened - now) < 1.7);
+            }
+            Assert.NotNull(monitor.RunSeconds);
+            Assert.Equal(1, monitor.Runs);
+            Assert.InRange(monitor.RunStartedAt, -opened - within, -opened + within);
+        }
+    }
+
+    [Fact]
+    public void ARunThatWasGoingOnWithFewShotsIsNotTakenForANewOne()
+    {
+        // Tracking: 1 kill in 20 seconds, with the same shot all the time
+        for (; _now < 1; _now += 0.2) _monitor.Feed(new Reading(100 + (int)_now, 800, 1, 1, 90, 0, Math.Round(30 + _now, 3), 0), _now, Below900);
+        Assert.Null(_monitor.RunSeconds);
+        for (; _now < 5; _now += 0.2) _monitor.Feed(new Reading(100 + (int)_now, 800, 1, 1, 90, 0, Math.Round(30 + _now, 3), 0), _now, Below900);
+        Assert.Equal(34, _monitor.RunSeconds);
+        Assert.Equal(-30, _monitor.RunStartedAt, 0.01);
+    }
+
+    [Fact]
+    public void MisreadKillsDoNotMoveTheStart()
+    {
+        for (; _now < 20; _now += 0.2) _monitor.Feed(Panel(_now, 100 + (int)_now), _now, Below900);
+        double start = _monitor.RunStartedAt;
+        for (; _now < 40; _now += 0.2) _monitor.Feed(Panel(_now, 100 + (int)_now, k => k + 10), _now, Below900);
+        Assert.Equal((1, start), (_monitor.Runs, _monitor.RunStartedAt));
+
+        // Without having seen the start they can agree on a wrong one, but not for good.
+        var opened = new RunMonitor();
+        for (double t = 0; t < 20; t += 0.2) opened.Feed(Panel(30 + t, 100 + (int)t, k => t < 8 ? k - 10 : k), t, Below900);
+        Assert.InRange(opened.RunStartedAt, -30.3, -29.7);
+    }
+
+    [Fact]
+    public void AStartThatWasSeenLateIsCorrected()
+    {
+        for (; _now < 10; _now += 0.2) _monitor.Feed(Panel(_now, 100 + (int)_now), _now, Below900);
+        double start = _now + 0.5; // the panel can't be read for the first two seconds
+        for (_now += 2.5; _now < start + 2.7; _now += 0.2) _monitor.Feed(Panel(_now - start, 100 + (int)_now), _now, Below900);
+        Assert.Equal(2, _monitor.Runs);
+        Assert.InRange(_monitor.RunStartedAt, start + 1.5, start + 2.5);
+        for (; _now < start + 10; _now += 0.2) _monitor.Feed(Panel(_now - start, 100 + (int)_now), _now, Below900);
+        Assert.Equal(2, _monitor.Runs);
+        Assert.InRange(_monitor.RunStartedAt, start - 0.3, start + 0.3);
+    }
+
+    [Fact]
+    public void APauseDoesNotMoveTheStart()
+    {
+        for (; _now < 20; _now += 0.2) _monitor.Feed(Panel(_now, 100 + (int)_now), _now, Below900);
+        double start = _monitor.RunStartedAt;
+        for (; _now < 25; _now += 0.2) _monitor.Feed(Panel(20, 120), _now, Below900);
+        for (; _now < 45; _now += 0.2) _monitor.Feed(Panel(_now - 5, 95 + (int)_now), _now, Below900);
+        Assert.Equal((1, start), (_monitor.Runs, _monitor.RunStartedAt));
+        Assert.InRange(_monitor.RunSeconds!.Value, 38, 40);
+    }
+
     [Fact]
     public void UnreadNumbersAloneAreNoRestart()
     {
