@@ -268,17 +268,29 @@ sealed class Slider : Control
     }
 }
 
-/// <summary>A profile's tab. The dot marks the profile in use, the underline the one shown.</summary>
+/// <summary>A tab. The dot marks what is in use, such as a profile, and the underline the one shown.</summary>
 sealed class Tab : Control
 {
     bool _selected, _hot;
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public bool Selected { get => _selected; set { _selected = value; Invalidate(); } }
-    public bool InUse { get; }
-
+    bool _inUse;
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool InUse
+    {
+        get => _inUse;
+        set
+        {
+            if (value == _inUse) return;
+            _inUse = value;
+            AccessibleName = value ? $"{Text}, active" : Text;
+            if (Parent != null) Width = WidthIn(Parent);
+            Invalidate();
+        }
+    }
     public Tab(string name, bool selected, bool inUse)
     {
-        (Text, _selected, InUse) = (name, selected, inUse);
+        (Text, _selected, _inUse) = (name, selected, inUse);
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.Selectable, true);
         TabStop = true;
         AccessibleRole = AccessibleRole.PageTab;

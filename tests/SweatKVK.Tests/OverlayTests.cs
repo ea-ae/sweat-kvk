@@ -204,8 +204,34 @@ public class OverlayTests
         settings.Bind(key, null, Switchable.Overlay);
         Assert.Equal("Toggle on-screen overlay", settings.Bind(key, null));
         Assert.Equal((null, "Ctrl+F9"), (settings.OverlayKey, settings.AlertsKey));
-        settings.ScreenOverlay = 7; // which was deleted
-        Assert.Same(settings.Overlays[0], settings.ScreenLook);
+    }
+
+    [Fact]
+    public void TheKeybindHidesWhatIsOnTheScreen()
+    {
+        var settings = new Settings();
+        settings.ToggleScreen(); // none is there yet
+        Assert.Equal((true, false), (settings.Overlays[0].ScreenOn, settings.ScreenHidden));
+        settings.ToggleScreen();
+        Assert.Equal((true, true), (settings.Overlays[0].ScreenOn, settings.ScreenHidden));
+        settings.ToggleScreen();
+        Assert.False(settings.ScreenHidden);
+    }
+
+    [Fact]
+    public void AnOverlayIsForObsOrTheScreenOrBoth()
+    {
+        var settings = new Settings();
+        (settings.Overlays[0].ObsOn, settings.Overlays[0].ScreenOn, settings.Overlays[0].ScreenFade) = (true, true, 50);
+        var second = settings.AddOverlay(settings.Overlays[0], "B");
+        Assert.Equal((false, false, 50), (second.ObsOn, second.ScreenOn, second.ScreenFade));
+        var reset = settings.ResetOverlay(settings.Overlays[0]);
+        Assert.Equal((true, true, null), (reset.ObsOn, reset.ScreenOn, reset.ScreenFade));
+
+        var imported = Settings.Parse(settings.ToJson());
+        (imported.Overlays[0].ObsOn, imported.Overlays[1].ScreenOn) = (false, true); // on the PC that it is from
+        imported.KeepOverlaysOn(settings);
+        Assert.Equal((true, false), (imported.Overlays[0].ObsOn, imported.Overlays[1].ScreenOn));
     }
 
     [Fact]
@@ -261,16 +287,14 @@ public class OverlayTests
             Assert.Equal("{\"look\":{},\"fade\":0,\"data\":null}", await client.GetStringAsync(address + "state"));
             Assert.NotEmpty((await client.GetAsync(address + "state")).Headers.GetValues("X-Page").Single());
             Play(overlay, 10, _ => 900);
-            overlay.Dress(new[] { new OverlayLook(), new OverlayLook { Id = 2, Style = OverlayStyle.Panel } });
+            overlay.Dress(new[] { new OverlayLook { ObsOn = true, ScreenFade = 50 }, new OverlayLook { Id = 2, Style = OverlayStyle.Panel, ObsOn = true }, new OverlayLook { Id = 3, ScreenOn = true } });
             async Task<string> Style(string path) => JsonDocument.Parse(await client.GetStringAsync(address + path)).RootElement.GetProperty("look").GetProperty("style").GetString()!;
             Assert.Equal(new[] { "lines", "lines", "panel", "lines" }, new[] { await Style("state"), await Style("state/"), await Style("state/2"), await Style("state/9") });
             Assert.EndsWith($"\"data\":{overlay.State}}}", await client.GetStringAsync(address + "state/2"));
-            overlay.ScreenFade = 50;
             async Task<int> Fade(string path) => JsonDocument.Parse(await client.GetStringAsync(address + path)).RootElement.GetProperty("fade").GetInt32();
             Assert.Equal((0, 50), (await Fade("state/"), await Fade("state/?screen"))); // never in OBS
-            overlay.ForObs = false;
-            Assert.EndsWith("null}", await client.GetStringAsync(address + "state/"));
-            Assert.EndsWith($"\"data\":{overlay.State}}}", await client.GetStringAsync(address + "state/?screen"));
+            Assert.EndsWith("null}", await client.GetStringAsync(address + "state/3")); // only on the screen
+            Assert.EndsWith($"\"data\":{overlay.State}}}", await client.GetStringAsync(address + "state/3?screen"));
             Assert.Contains("<canvas>", await client.GetStringAsync(address + "2"));
             Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync(address + "settings.json")).StatusCode);
             Assert.Throws<IOException>(() => Overlay.Open(address));

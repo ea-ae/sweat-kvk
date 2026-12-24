@@ -2,7 +2,7 @@ namespace SweatKVK;
 
 public enum OverlayStyle { Lines, Panel, Keys }
 
-/// <summary>One of the user's overlays: how it looks, under its own URL.</summary>
+/// <summary>One of the user's overlays: how it looks, and whether it shows in OBS, on top of the game or both.</summary>
 public class OverlayLook
 {
     /// <summary>Part of the URL, so that it stays the same when the overlay is renamed. The default has 1.</summary>
@@ -22,7 +22,17 @@ public class OverlayLook
     public bool Sparks { get; set; }
     public bool Pulse { get; set; }
 
-    public string Url => Overlay.Address + (Id == 1 ? "" : Id);
+    /// <summary>Shows it in OBS, under its URL.</summary>
+    public bool ObsOn { get; set; }
+
+    /// <summary>Shows it on top of the game.</summary>
+    public bool ScreenOn { get; set; }
+    public ScreenPlace ScreenPlace { get; set; } = ScreenPlace.Top;
+    public ScreenSize ScreenSize { get; set; } = ScreenSize.Medium;
+    /// <summary>The percentage of a run after which it fades out on the screen until the end, or null for never. It never does in OBS.</summary>
+    public int? ScreenFade { get; set; }
+
+    [System.Text.Json.Serialization.JsonIgnore] public string Url => Overlay.Address + (Id == 1 ? "" : Id);
 
     public OverlayLook Copy(int id, string name)
     {

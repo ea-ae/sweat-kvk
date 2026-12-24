@@ -40,8 +40,8 @@ public class MainForm : Form
     int _runs;              // finished ones of this scenario, which the best is from
     Music.LiveMusic? _music; // only while it is on
     Overlay? _overlay;      // only while it is on, in OBS or on the screen
-    ScreenOverlay? _screen; // stays once the keybind has hidden it, so that it is back at once
-    bool _screenOpening;
+    readonly Dictionary<int, ScreenOverlay> _screens = new(); // by id of the overlay, also while the keybind hides them
+    readonly HashSet<int> _opening = new();
     double? _length;        // of a run of this scenario, in seconds
     Task<string?> _musicChange = Task.FromResult<string?>(null);
     bool _finding;          // the best is still being looked up
@@ -145,7 +145,7 @@ public class MainForm : Form
 
         Shown += async (_, _) => await WatchAsync(_stop.Token);
         Shown += async (_, _) => { if (_settings.MusicOn && await MusicChangedAsync() is { } problem) ShowStatus(Theme.Red, "Music: " + problem); };
-        if (_settings.OverlayOn || _settings.ScreenOn) Shown += async (_, _) => { if (await OverlayChangedAsync() is { } problem) ShowStatus(Theme.Red, "Overlay: " + problem); };
+        if (_settings.Overlays.Any(o => o.ObsOn || o.ScreenOn)) Shown += async (_, _) => { if (await OverlaysChangedAsync() is { } problem) ShowStatus(Theme.Red, "Overlay: " + problem); };
         // Going back to the game: a half-typed number counts, and the volume is saved.
         Deactivate += (_, _) => { _table.EndEdit(); Save(); };
         FormClosing += (_, _) => { _table.EndEdit(); _stop.Cancel(); Save(); };
@@ -366,12 +366,12 @@ public class MainForm : Form
         _music = null;
     }
 
-    /// <summary>Shows the overlay in OBS and on the screen or not, as the settings say.</summary>
+    /// <summary>Shows each overlay in OBS and on the screen or not, as the settings say.</summary>
     /// <returns>What went wrong, or null.</returns>
-    async Task<string?> OverlayChangedAsync()
+    async Task<string?> OverlaysChangedAsync()
     {
         string? problem = null;
-        if (!_settings.OverlayOn && !_settings.ScreenOn)
+        if (!_settings.Overlays.Any(o => o.ObsOn || o.ScreenOn))
         {
             _overlay?.Dispose();
             _overlay = null;
@@ -379,43 +379,45 @@ public class MainForm : Form
         else if (_overlay == null)
         {
             try { _overlay = Overlay.Open(); }
-            catch (IOException e) { (problem, _settings.OverlayOn, _settings.ScreenOn) = (e.Message, false, false); }
+            catch (IOException e)
+            {
+                problem = e.Message;
+                foreach (var look in _settings.Overlays) (look.ObsOn, look.ScreenOn) = (false, false);
+            }
         }
-        DressOverlay();
-        if (_settings.ScreenOn && _screen == null && !_screenOpening)
+        _overlay?.Dress(_settings.Overlays);
+
+        bool Wanted(int id) => _settings.Overlays.Any(o => o.Id == id && o.ScreenOn);
+        foreach (var id in _screens.Keys.Where(id => !Wanted(id)).ToList())
         {
-            _screenOpening = true;
+            _screens.Remove(id, out var gone);
+            gone!.Dispose();
+        }
+        foreach (var id in _settings.Overlays.Where(o => o.ScreenOn && !_settings.ScreenHidden).Select(o => o.Id).ToList())
+        {
+            if (_screens.ContainsKey(id) || !_opening.Add(id)) continue;
             try
             {
                 var screen = await ScreenOverlay.OpenAsync();
-                if (_stop.IsCancellationRequested) screen.Dispose();
-                else _screen = screen;
+                if (_stop.IsCancellationRequested || !Wanted(id)) screen.Dispose();
+                else _screens[id] = screen;
             }
             catch (IOException e)
             {
-                (problem, _settings.ScreenOn) = (e.Message, false);
-                if (!_settings.OverlayOn) { _overlay?.Dispose(); _overlay = null; }
+                problem = e.Message;
+                foreach (var look in _settings.Overlays) look.ScreenOn = false;
             }
-            finally { _screenOpening = false; }
+            finally { _opening.Remove(id); }
         }
-        if (!_settings.ScreenOn) _screen?.Hide();
         Save();
         return problem;
     }
 
-    void DressOverlay()
-    {
-        if (_overlay == null) return;
-        _overlay.Dress(_settings.Overlays);
-        (_overlay.ForObs, _overlay.ScreenFade) = (_settings.OverlayOn, _settings.ScreenFade ?? 0);
-    }
-
     async Task ToggleOverlayAsync()
     {
-        _settings.ScreenOn = !_settings.ScreenOn;
-        if (await OverlayChangedAsync() != null) Say("Overlay failed"); // otherwise it can be seen
+        _settings.ToggleScreen();
+        if (await OverlaysChangedAsync() != null) Say("Overlay failed"); // otherwise it can be seen
     }
-
     void Play(Trigger trigger) => _ = AlertSound.PlayAsync(_volume.Value, trigger);
 
     void OpenTrigger(Trigger trigger)
@@ -429,7 +431,7 @@ public class MainForm : Form
     void OpenSettings()
     {
         using var dialog = new SettingsDialog(() => (_statsFolder == null ? null : Path.GetDirectoryName(_statsFolder), _settings.GameFolder != null),
-            ChooseFolder, () => { _settings.GameFolder = null; Save(); FindStats(); ShowScenario(); }, ExportAll, ImportAll, () => _settings, MusicChangedAsync, OverlayChangedAsync, DressOverlay);
+            ChooseFolder, () => { _settings.GameFolder = null; Save(); FindStats(); ShowScenario(); }, ExportAll, ImportAll, () => _settings, MusicChangedAsync, OverlaysChangedAsync, () => _overlay?.Dress(_settings.Overlays));
         _front = dialog;
         try { dialog.ShowDialog(this); }
         finally { _front = this; }
@@ -463,14 +465,13 @@ public class MainForm : Form
     {
         // These belong to this PC.
         (imported.GameFolder, imported.MusicOn, imported.Song) = (_settings.GameFolder, _settings.MusicOn, _settings.Song);
-        (imported.OverlayOn, imported.ScreenOn) = (_settings.OverlayOn, _settings.ScreenOn);
+        imported.KeepOverlaysOn(_settings);
         imported.KeepKeys(_settings);
         _settings = imported;
         _tabs.Tag = null; // the tabs belong to the old profiles
         _volume.Value = imported.Volume;
         _enabled.Checked = imported.Enabled;
-        DressOverlay();
-        Save();
+        _ = OverlaysChangedAsync(); // saves too
         ShowProfile(imported.ProfileFor(_playing));
     }
 
@@ -635,7 +636,8 @@ public class MainForm : Form
 
                     var front = GameScreen.ActiveArea(kovaaks);
                     ClaimKeys(front != null);
-                    _screen?.Follow(_settings.ScreenOn ? front : null, _settings);
+                    foreach (var (id, screen) in _screens)
+                        if (_settings.Overlays.Find(o => o.Id == id) is { } look) screen.Follow(look.ScreenOn && !_settings.ScreenHidden ? front : null, look);
                     if (kovaaks.Count > 0) _overlay?.Follow(_playing, _best, _pace, _length);
                     if (!_settings.Enabled && _music == null && _overlay == null)
                     {
@@ -735,7 +737,7 @@ public class MainForm : Form
         {
             AlertSound.StopAlerts();
             StopMusic();
-            _screen?.Dispose();
+            foreach (var screen in _screens.Values) screen.Dispose();
             _overlay?.Dispose();
             if (IsHandleCreated) ClaimKeys(false);
         }

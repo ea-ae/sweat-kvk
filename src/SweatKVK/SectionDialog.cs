@@ -52,6 +52,7 @@ abstract class SectionDialog : Form
         foreach (var (tab, page) in _pages) (tab.Selected, page.Visible) = (tab == shown, page == next);
     }
 
+    /// <param name="title">Empty for a section below its own tabs.</param>
     protected void Section(string title, string explanation, params Control[] controls)
     {
         var body = new FlowLayoutPanel
@@ -60,9 +61,12 @@ abstract class SectionDialog : Form
             Padding = new Padding(14, 8, 14, 10), Margin = new Padding(0, 0, 0, 10),
             MinimumSize = new Size(_width + 28, 0), // keeps the sections equally wide
         };
-        var heading = Theme.Label(title);
-        (heading.Font, heading.Margin) = (new Font("Segoe UI Semibold", 10.5f), new Padding(0, 0, 0, 4));
-        body.Controls.Add(heading);
+        if (title != "")
+        {
+            var heading = Theme.Label(title);
+            (heading.Font, heading.Margin) = (new Font("Segoe UI Semibold", 10.5f), new Padding(0, 0, 0, 4));
+            body.Controls.Add(heading);
+        }
         if (explanation != "")
         {
             var text = Theme.Label(explanation, Theme.Muted);
@@ -70,8 +74,11 @@ abstract class SectionDialog : Form
             body.Controls.Add(text);
         }
         body.Controls.AddRange(controls);
-        (_pages.Count > 0 ? _pages[^1].Page : _rows).Controls.Add(body);
+        Add(body);
     }
+
+    /// <summary>Adds something between the sections.</summary>
+    protected void Add(Control control) => (_pages.Count > 0 ? _pages[^1].Page : _rows).Controls.Add(control);
 
     protected static FlowLayoutPanel Line(params Control[] controls)
     {

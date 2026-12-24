@@ -81,16 +81,16 @@ public sealed class ScreenOverlay : Form
 
     /// <summary>Shows it over the game, or hides it.</summary>
     /// <param name="game">Null while the game isn't in front.</param>
-    public void Follow(Rectangle? game, Settings settings)
+    public void Follow(Rectangle? game, OverlayLook look)
     {
         if (game is not { } area)
         {
             if (Visible) Hide();
             return;
         }
-        var url = $"{Overlay.Address}{settings.ScreenLook.Id}?screen";
+        var url = $"{Overlay.Address}{look.Id}?screen";
         if (url != _url) _view.CoreWebView2.Navigate(_url = url);
-        var bounds = BoundsIn(area, settings.ScreenPlace, settings.ScreenSize);
+        var bounds = BoundsIn(area, look.ScreenPlace, look.ScreenSize);
         if (Bounds != bounds) Bounds = bounds;
         if (!Visible) Show();
     }

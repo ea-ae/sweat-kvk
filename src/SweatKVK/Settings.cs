@@ -44,22 +44,10 @@ public class Settings
     /// <summary>The song for dynamic music, as named in <see cref="Music.SongArchive"/>, or null for none.</summary>
     public string? Song { get; set; }
 
-    /// <summary>Serves the <see cref="Overlay"/> for OBS.</summary>
-    public bool OverlayOn { get; set; }
     /// <summary>The first one is the default, which can't be renamed or deleted.</summary>
     public List<OverlayLook> Overlays { get; set; } = new() { new OverlayLook() };
-
-    /// <summary>Shows one of the overlays on top of the game.</summary>
-    public bool ScreenOn { get; set; }
-    /// <summary>Id of that overlay.</summary>
-    public int ScreenOverlay { get; set; } = 1;
-    public ScreenPlace ScreenPlace { get; set; } = ScreenPlace.Top;
-    public ScreenSize ScreenSize { get; set; } = ScreenSize.Medium;
-    /// <summary>The percentage of a run after which it fades out until the end, or null for never.</summary>
-    public int? ScreenFade { get; set; }
-
-    [JsonIgnore] public OverlayLook ScreenLook => Overlays.FirstOrDefault(o => o.Id == ScreenOverlay) ?? Overlays[0];
-
+    /// <summary>The keybind has hidden all overlays on the screen.</summary>
+    public bool ScreenHidden { get; set; }
     [JsonIgnore] public Profile Default => Profiles[0];
 
     public Profile ProfileFor(string? scenario) =>
@@ -128,13 +116,35 @@ public class Settings
     public OverlayLook AddOverlay(OverlayLook source, string name)
     {
         var overlay = source.Copy(Overlays.Max(o => o.Id) + 1, name);
+        (overlay.ObsOn, overlay.ScreenOn) = (false, false); // or there would be two in the same place
         Overlays.Add(overlay);
         return overlay;
     }
 
-    /// <summary>Gives an overlay the look that a new one has.</summary>
-    public OverlayLook ResetOverlay(OverlayLook overlay) =>
-        Overlays[Overlays.IndexOf(overlay)] = new OverlayLook().Copy(overlay.Id, overlay.Name);
+    /// <summary>Gives an overlay the settings that a new one has. It stays on or off.</summary>
+    public OverlayLook ResetOverlay(OverlayLook overlay)
+    {
+        var fresh = new OverlayLook { ObsOn = overlay.ObsOn, ScreenOn = overlay.ScreenOn }.Copy(overlay.Id, overlay.Name);
+        return Overlays[Overlays.IndexOf(overlay)] = fresh;
+    }
+
+    /// <summary>Hides or shows the overlays on the screen. If there are none, the default goes there.</summary>
+    public void ToggleScreen()
+    {
+        if (Overlays.Any(o => o.ScreenOn)) ScreenHidden = !ScreenHidden;
+        else (Overlays[0].ScreenOn, ScreenHidden) = (true, false);
+    }
+
+    /// <summary>Takes over which overlays are on from the settings used before, as that belongs to a PC and not to an exported file.</summary>
+    public void KeepOverlaysOn(Settings before)
+    {
+        ScreenHidden = before.ScreenHidden;
+        foreach (var overlay in Overlays)
+        {
+            var same = before.Overlays.Find(o => o.Id == overlay.Id);
+            (overlay.ObsOn, overlay.ScreenOn) = (same?.ObsOn ?? false, same?.ScreenOn ?? false);
+        }
+    }
 
     /// <summary>Holds settings.json and the sounds folder.</summary>
     public static string Folder { get; set; } = Path.Combine(

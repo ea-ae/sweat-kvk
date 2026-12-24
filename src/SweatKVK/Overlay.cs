@@ -30,13 +30,7 @@ public sealed class Overlay : IDisposable
     IReadOnlyList<(double Second, double Spm)>? _pace;
     DateTime _readAt; // by the clock on the wall, like the files of the game
     volatile string _state = "null";
-    volatile IReadOnlyDictionary<int, string> _looks = new Dictionary<int, string>();
-
-    /// <summary>Whether OBS gets anything to show.</summary>
-    public volatile bool ForObs = true;
-
-    /// <summary>The percentage of a run after which the overlay on the screen fades out, or 0 for never. The one in OBS never does.</summary>
-    public volatile int ScreenFade;
+    volatile IReadOnlyDictionary<int, (string Json, bool Obs, int Fade)> _looks = new Dictionary<int, (string, bool, int)>();
 
     /// <summary>What there is to show, as JSON. Every page picks what it needs from it.</summary>
     public string State => _state;
@@ -71,11 +65,11 @@ public sealed class Overlay : IDisposable
     }
 
     /// <summary>Applies how the overlays look.</summary>
-    public void Dress(IEnumerable<OverlayLook> looks) => _looks = looks.ToDictionary(l => l.Id, l => JsonSerializer.Serialize(new
+    public void Dress(IEnumerable<OverlayLook> looks) => _looks = looks.ToDictionary(l => l.Id, l => (JsonSerializer.Serialize(new
     {
         style = l.Style.ToString().ToLowerInvariant(), pace = l.Pace, accuracy = l.Accuracy, @fixed = l.FixedNumbers,
         lead = l.Lead, glint = l.Glint, shine = l.Shine, sparks = l.Sparks, pulse = l.Pulse,
-    }));
+    }), l.ObsOn, l.ScreenFade ?? 0));
 
     /// <summary>Shows how a run came out, from the file that the game saved. The last numbers on screen are a little older.</summary>
     /// <param name="end">In whole seconds, by the clock on the wall.</param>
@@ -161,11 +155,11 @@ public sealed class Overlay : IDisposable
                 var path = System.Text.RegularExpressions.Regex.Match(context.Request.Url?.AbsolutePath ?? "", @"^(?<state>/state)?/?(?<id>\d{0,9})$");
                 if (!int.TryParse(path.Groups["id"].Value, out int id)) id = 1;
                 var looks = _looks;
-                var look = looks.GetValueOrDefault(id) ?? looks.GetValueOrDefault(1) ?? "{}";
+                if (!looks.TryGetValue(id, out var look) && !looks.TryGetValue(1, out look)) look = ("{}", false, 0);
                 bool screen = context.Request.Url?.Query == "?screen";
-                var data = screen || ForObs ? _state : "null";
+                var data = screen || look.Obs ? _state : "null";
                 var (type, body) = !path.Success ? ("text/plain", Array.Empty<byte>())
-                    : path.Groups["state"].Success ? ("application/json", System.Text.Encoding.UTF8.GetBytes($"{{\"look\":{look},\"fade\":{(screen ? ScreenFade : 0)},\"data\":{data}}}"))
+                    : path.Groups["state"].Success ? ("application/json", System.Text.Encoding.UTF8.GetBytes($"{{\"look\":{look.Json},\"fade\":{(screen ? look.Fade : 0)},\"data\":{data}}}"))
                     : ("text/html; charset=utf-8", page);
                 if (body.Length == 0) response.StatusCode = 404;
                 response.ContentType = type;

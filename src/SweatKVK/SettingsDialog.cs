@@ -11,7 +11,7 @@ sealed class SettingsDialog : SectionDialog
     /// <param name="gameFolder">Where the game was found, or null, and whether the user picked that folder.</param>
     /// <param name="export">Returns whether it was done, rather than cancelled.</param>
     public SettingsDialog(Func<(string? Path, bool Picked)> gameFolder, Action choose, Action findAutomatically, Func<bool> export, Func<bool> import,
-        Func<Settings> current, Func<Task<string?>> musicChanged, Func<Task<string?>> overlayChanged, Action overlaysDressed)
+        Func<Settings> current, Func<Task<string?>> musicChanged, Func<Task<string?>> overlaysChanged, Action overlaysDressed)
         : base("Settings", TextWidth)
     {
         Action ShowKeys = null!; // the profiles are others after an import
@@ -41,7 +41,7 @@ sealed class SettingsDialog : SectionDialog
         MusicPage(current, musicChanged);
 
         Page("Overlays");
-        OverlaysPage(current, overlayChanged, overlaysDressed);
+        OverlaysPage(current, overlaysChanged, overlaysDressed);
 
         Page("Keybinds");
         var note = Theme.Label("", Theme.Orange);
@@ -91,21 +91,15 @@ sealed class SettingsDialog : SectionDialog
         AddClose();
     }
 
-    /// <param name="changed">Turns the overlay on or off in OBS and on the screen as the settings say, and gives a problem or null.</param>
+    /// <param name="changed">Turns the overlays on or off as the settings say, and gives a problem or null.</param>
     /// <param name="dressed">Applies how they look.</param>
     void OverlaysPage(Func<Settings> current, Func<Task<string?>> changed, Action dressed)
     {
-        var obs = new Toggle { Text = "OBS", AutoSize = true, Margin = new Padding(0, 3, 1, 3) };
-        var screen = new Toggle { Text = "On-screen", AutoSize = true, Margin = new Padding(0, 3, 1, 3) };
-        var problem = Theme.Label("", Theme.Orange);
-
         OverlayLook shown = current().Overlays[0];
         bool showing = false;
-        var pick = new SelectBox { Size = new Size(150, 30), Margin = new Padding(0, 3, 8, 3), Anchor = AnchorStyles.Left, AccessibleName = "Overlay" };
-        Button rename = null!, delete = null!, preview = null!;
-        var url = Theme.Label();
-        var copied = Theme.Label("", Theme.Green);
         var parts = new List<Action>(); // each shows its part of the overlay that is picked
+        var pick = new SelectBox { Size = new Size(150, 30), Margin = new Padding(0, 3, 8, 3), Anchor = AnchorStyles.Left, AccessibleName = "Overlay" };
+        Button rename = null!, delete = null!;
 
         void Show(OverlayLook look)
         {
@@ -114,51 +108,44 @@ sealed class SettingsDialog : SectionDialog
             var all = current().Overlays;
             pick.SetItems(all.Select(o => o.Name), all.IndexOf(look));
             rename.Enabled = delete.Enabled = look != all[0];
-            (obs.Checked, screen.Checked) = (current().OverlayOn, current().ScreenOn);
-            preview.Enabled = obs.Checked || screen.Checked;
-            (url.Text, copied.Text) = (look.Url, "");
             foreach (var part in parts) part();
             showing = false;
         }
-        void Changed() { if (!showing) dressed(); }
-        Toggle Switch(string text, string tip, Func<OverlayLook, bool> get, Action<OverlayLook, bool> set)
+        Toggle Switch(string text, string tip, Func<OverlayLook, bool> get, Action<OverlayLook, bool> set, Action applied)
         {
             var toggle = new Toggle { Text = text, AutoSize = true, Margin = new Padding(0, 3, 1, 3) };
-            Tips.SetToolTip(toggle, tip);
-            toggle.CheckedChanged += (_, _) => { if (!showing) set(shown, toggle.Checked); Changed(); };
+            if (tip != "") Tips.SetToolTip(toggle, tip);
+            toggle.CheckedChanged += (_, _) =>
+            {
+                if (showing) return;
+                set(shown, toggle.Checked);
+                applied();
+            };
             parts.Add(() => toggle.Checked = get(shown));
             return toggle;
         }
-        SelectBox Choice(string name, int width, Func<IEnumerable<string>> items, Func<OverlayLook, int> get, Action<OverlayLook, int> set)
+        SelectBox Choice(string name, string[] items, Func<OverlayLook, int> get, Action<OverlayLook, int> set)
         {
-            var box = new SelectBox { Size = new Size(width, 30), Margin = new Padding(0, 3, 18, 3), Anchor = AnchorStyles.Left, AccessibleName = name };
+            var box = new SelectBox { Size = new Size(150, 30), Margin = new Padding(0, 3, 18, 3), Anchor = AnchorStyles.Left, AccessibleName = name };
             box.Picked += () => { set(shown, box.Index); Show(shown); dressed(); };
-            parts.Add(() => box.SetItems(items(), get(shown)));
+            parts.Add(() => box.SetItems(items, get(shown)));
             return box;
         }
-        Control Row(string name, params Control[] controls)
+        Label Name(string text)
         {
-            var label = Theme.Label(name, Theme.Muted);
+            var label = Theme.Label(text, Theme.Muted);
             (label.AutoSize, label.Size, label.TextAlign) = (false, new Size(64, 26), ContentAlignment.MiddleLeft);
-            return Line(controls.Prepend(label).ToArray());
+            return label;
         }
+        Control Row(string name, params Control[] controls) => Line(controls.Prepend(Name(name)).ToArray());
         string? AskName(string title, string name, string action)
         {
             using var dialog = new ProfileDialog(title, "", name, action, null, n => !current().Overlays.Any(o => (o != shown || action == "Add") && o.Name.Equals(n, StringComparison.OrdinalIgnoreCase)));
             return dialog.ShowDialog(this) == DialogResult.OK ? dialog.ProfileName : null;
         }
 
-        async void Switched()
-        {
-            if (showing) return;
-            (current().OverlayOn, current().ScreenOn) = (obs.Checked, screen.Checked);
-            var went = await changed();
-            if (IsDisposed) return;
-            problem.Text = went ?? "";
-            Show(shown);
-        }
-        obs.CheckedChanged += (_, _) => Switched();
-        screen.CheckedChanged += (_, _) => Switched();
+        // ---- Which one
+
         pick.Picked += () => Show(current().Overlays[pick.Index]);
         var add = Theme.Button("New...", () =>
         {
@@ -172,60 +159,94 @@ sealed class SettingsDialog : SectionDialog
             shown.Name = name;
             Show(shown);
         });
-        delete = Theme.Button("Delete", () =>
+        delete = Theme.Button("Delete", async () =>
         {
             if (MessageBox.Show(this, $"Delete \"{shown.Name}\"?", Text, MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK) return;
             current().Overlays.Remove(shown);
             Show(current().Overlays[0]);
-            dressed();
+            await changed();
         });
         var reset = Theme.Button("Reset", () => { Show(current().ResetOverlay(shown)); dressed(); });
-        Tips.SetToolTip(reset, "Back to the standard look");
+        Tips.SetToolTip(reset, "Back to the standard settings");
+        Section("Overlay", "Live graph of SPM, accuracy and PB, for OBS, on-screen or both.", Line(pick, add, rename, delete, reset));
+
+        // ---- What both have
+
+        var style = Choice("Style", new[] { "Lines", "Panel", "Keys" }, l => (int)l.Style, (l, i) => l.Style = (OverlayStyle)i);
+        var numbers = Choice("Numbers", new[] { "At the lines", "Fixed" }, l => l.FixedNumbers ? 1 : 0, (l, i) => l.FixedNumbers = i == 1);
+        parts.Add(() => numbers.Enabled = shown.Style == OverlayStyle.Lines); // the others have their own place for them
+        Section("Look", "",
+            Row("Style", style, Name("Numbers"), numbers),
+            Row("Show", Switch("PB pace", "The SPM of your best run", l => l.Pace, (l, v) => l.Pace = v, dressed),
+                Switch("Accuracy", "Line and number", l => l.Accuracy, (l, v) => l.Accuracy = v, dressed)),
+            Row("PB effects", Switch("Lead", "Fills the gap to your best run", l => l.Lead, (l, v) => l.Lead = v, dressed),
+                Switch("Glint", "Light passes over the SPM number", l => l.Glint, (l, v) => l.Glint = v, dressed),
+                Switch("Shine", "Light runs along the line", l => l.Shine, (l, v) => l.Shine = v, dressed),
+                Switch("Sparks", "Chips fly off the line", l => l.Sparks, (l, v) => l.Sparks = v, dressed),
+                Switch("Pulse", "Frames open up around the end of the line", l => l.Pulse, (l, v) => l.Pulse = v, dressed)));
+
+        // ---- What each has for itself
+
+        Tab obsTab = new("OBS", true, false), screenTab = new("On-screen", false, false);
+        Label obsNote = Theme.Label("", Theme.Orange), screenNote = Theme.Label("", Theme.Orange);
+        async void Switched(Label note)
+        {
+            Show(shown);
+            var problem = await changed();
+            if (IsDisposed) return;
+            Show(shown);
+            if (problem != null) (note.Text, note.ForeColor) = (problem, Theme.Orange);
+        }
+
+        var url = Theme.Label();
+        var copied = Theme.Label("", Theme.Green);
         var copy = Theme.Button("Copy URL", () =>
         {
             try { Clipboard.SetText(shown.Url); copied.Text = "Copied"; }
             catch (System.Runtime.InteropServices.ExternalException) { copied.Text = "Clipboard in use, try again"; }
         });
-        preview = Theme.Button("Preview", () => OpenPage(shown.Url + "?demo&preview"));
+        var preview = Theme.Button("Preview", () => OpenPage(shown.Url + "?demo&preview"));
         Tips.SetToolTip(preview, "Opens in your browser and follows the settings");
-
-        var style = Choice("Style", 150, () => new[] { "Lines", "Panel", "Keys" }, l => (int)l.Style, (l, i) => l.Style = (OverlayStyle)i);
-        var numbers = Choice("Numbers", 150, () => new[] { "At the lines", "Fixed" }, l => l.FixedNumbers ? 1 : 0, (l, i) => l.FixedNumbers = i == 1);
-        parts.Add(() => numbers.Enabled = shown.Style == OverlayStyle.Lines); // the others have their own place for them
-
-        var onScreen = Choice("On-screen overlay", 150, () => current().Overlays.Select(o => o.Name), _ => current().Overlays.IndexOf(current().ScreenLook),
-            (_, i) => current().ScreenOverlay = current().Overlays[i].Id);
-        var place = Choice("Position", 150, () => new[] { "Top left", "Top", "Top right", "Bottom left", "Bottom", "Bottom right" },
-            _ => (int)current().ScreenPlace, (_, i) => current().ScreenPlace = (ScreenPlace)i);
-        var size = Choice("Size", 150, () => new[] { "Small", "Medium", "Large" }, _ => (int)current().ScreenSize, (_, i) => current().ScreenSize = (ScreenSize)i);
-        var fades = new int?[] { null, 10, 25, 50, 75, 90 };
-        var fade = Choice("Fade out", 150, () => fades.Select(f => f == null ? "Never" : $"{f}% into run"),
-            _ => Math.Max(0, Array.IndexOf(fades, current().ScreenFade)), (_, i) => current().ScreenFade = fades[i]);
-        Tips.SetToolTip(fade, "Hidden from then until the run ends. Never in OBS");
-        Label Name(string text)
+        parts.Add(() =>
         {
-            var label = Theme.Label(text, Theme.Muted);
-            (label.AutoSize, label.Size, label.TextAlign) = (false, new Size(64, 26), ContentAlignment.MiddleLeft);
-            return label;
-        }
+            (obsTab.InUse, screenTab.InUse) = (shown.ObsOn, shown.ScreenOn);
+            preview.Enabled = current().Overlays.Any(o => o.ObsOn || o.ScreenOn); // the page isn't there otherwise
+            (url.Text, copied.Text, obsNote.Text) = (shown.Url, "", "");
+            (screenNote.Text, screenNote.ForeColor) = (shown.ScreenOn && current().ScreenHidden ? "Hidden with the keybind" : "", Theme.Muted);
+        });
+        var obs = Pane(Line(Switch("On", "", l => l.ObsOn, (l, v) => l.ObsOn = v, () => Switched(obsNote)), obsNote),
+            Theme.Label($"Sources > + > Browser. Paste the URL and set width {Overlay.Width}, height {Overlay.Height}.", Theme.Muted), url, Line(copy, preview, copied));
 
-        Section("Overlay", "Live graph of SPM, accuracy and PB.", Line(obs, screen, problem));
-        Section("Look", "",
-            Line(pick, add, rename, delete, reset),
-            Row("Style", style, Name("Numbers"), numbers),
-            Row("Show", Switch("PB pace", "The SPM of your best run", l => l.Pace, (l, v) => l.Pace = v),
-                Switch("Accuracy", "Line and number", l => l.Accuracy, (l, v) => l.Accuracy = v)),
-            Row("PB effects", Switch("Lead", "Fills the gap to your best run", l => l.Lead, (l, v) => l.Lead = v),
-                Switch("Glint", "Light passes over the SPM number", l => l.Glint, (l, v) => l.Glint = v),
-                Switch("Shine", "Light runs along the line", l => l.Shine, (l, v) => l.Shine = v),
-                Switch("Sparks", "Chips fly off the line", l => l.Sparks, (l, v) => l.Sparks = v),
-                Switch("Pulse", "Frames open up around the end of the line", l => l.Pulse, (l, v) => l.Pulse = v)));
-        Section("OBS", $"Sources > + > Browser. Paste the URL and set width {Overlay.Width}, height {Overlay.Height}.", url, Line(copy, preview, copied));
-        Section("On-screen", "", Row("Look", onScreen, Name("Fade out"), fade), Row("Position", place, Name("Size"), size));
+        var fades = new int?[] { null, 10, 25, 50, 75, 90 };
+        var fade = Choice("Fade out", fades.Select(f => f == null ? "Never" : $"{f}% into run").ToArray(),
+            l => Math.Max(0, Array.IndexOf(fades, l.ScreenFade)), (l, i) => l.ScreenFade = fades[i]);
+        Tips.SetToolTip(fade, "Hidden from then until the run ends");
+        var screen = Pane(Line(Switch("On", "", l => l.ScreenOn, (l, v) =>
+            {
+                l.ScreenOn = v;
+                if (v) current().ScreenHidden = false;
+            }, () => Switched(screenNote)), screenNote),
+            Row("Position", Choice("Position", new[] { "Top left", "Top", "Top right", "Bottom left", "Bottom", "Bottom right" }, l => (int)l.ScreenPlace, (l, i) => l.ScreenPlace = (ScreenPlace)i),
+                Name("Size"), Choice("Size", new[] { "Small", "Medium", "Large" }, l => (int)l.ScreenSize, (l, i) => l.ScreenSize = (ScreenSize)i)),
+            Row("Fade out", fade));
+
+        // Equally high, so that switching doesn't move anything.
+        static FlowLayoutPanel Pane(params Control[] controls)
+        {
+            var pane = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, Margin = Padding.Empty, MinimumSize = new Size(TextWidth, 124) };
+            pane.Controls.AddRange(controls);
+            return pane;
+        }
+        void Turn(bool toObs) => (obsTab.Selected, screenTab.Selected, obs.Visible, screen.Visible) = (toObs, !toObs, toObs, !toObs);
+        obsTab.Click += (_, _) => Turn(true);
+        screenTab.Click += (_, _) => Turn(false);
+        Add(Line(obsTab, screenTab));
+        Section("", "", obs, screen);
+        Turn(true);
+
         Show(shown);
         OverlaysShown = () => Show(current().Overlays[0]);
     }
-
     /// <summary>Shows the overlays anew, after an import.</summary>
     Action OverlaysShown = () => { };
 
