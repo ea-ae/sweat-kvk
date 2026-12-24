@@ -255,9 +255,9 @@ public class RunMonitorTests
 
     [Theory]
     [InlineData(1, 1.219, 13.481, true)]  // the first shot was a kill, so the game says how long the run has been going on
-    [InlineData(2, 1.219, 14.7, false)]   // that may be of either kill
-    [InlineData(1, null, 14.7, false)]
-    [InlineData(1, 7.219, 14.7, false)]   // misread, as KPS says something else
+    [InlineData(2, 1.219, 11.9, true)]    // that may be of either kill, so it is a guess until more kills tell
+    [InlineData(1, null, 11.9, true)]
+    [InlineData(1, 7.219, 11.9, true)]    // misread, as KPS says something else
     public void ARestartAfterAnotherOneCountsFromTheLast(int shots, double? ttk, double startedAt, bool seen)
     {
         for (int i = 0; i < 24; i++, _now += 0.25) _monitor.Feed(new Reading(2490 + i / 4, 850, i, i + 5, 90, 1.6, 0.6, 0), _now, Below900);
@@ -348,6 +348,35 @@ public class RunMonitorTests
         Assert.InRange(_monitor.RunStartedAt, start - 0.3, start + 0.3);
         Assert.InRange(_monitor.RunSeconds!.Value, into + 4.5, into + 7);
         Assert.True(_monitor.Runs > 1);
+    }
+
+    [Theory]
+    [InlineData(2, true)]
+    [InlineData(2, false)]
+    [InlineData(8, true)]
+    [InlineData(8, false)]
+    [InlineData(15, true)]
+    [InlineData(15, false)]
+    public void WaitingBeforeTheFirstShotAfterAFinishedRunCounts(double wait, bool hit)
+    {
+        foreach (double every in new[] { 0.12, 0.52 })
+        {
+            var monitor = new RunMonitor();
+            double now = 0;
+            for (; now < 20; now += every) monitor.Feed(Panel(now, 100 + (int)now), now, Below900);
+            for (; now < 26; now += every) monitor.Feed(Panel(20, 119), now, Below900); // the result
+            double start = now;
+            for (; now < start + wait + 12; now += every)
+            {
+                double ran = now - start, updated = Math.Floor(ran * 3) / 3;
+                int session = 119 + (int)ran, shots = ran < wait ? 0 : 1 + (int)(ran - wait), kills = hit ? shots : shots - 1;
+                double? ttk = kills > 0 ? Math.Round(updated / kills, 3) : null;
+                monitor.Feed(shots == 0 ? new Reading(session, null, null, null) : new Reading(session, 800, kills, shots, 90, ttk is { } k ? Math.Round(1 / k, 1) : null, ttk, 0), now, Below900);
+                if (shots > 0) Assert.InRange(monitor.RunSeconds!.Value, ran - 2.6, ran + 1);
+            }
+            Assert.InRange(monitor.RunStartedAt, start - 0.3, start + 0.6);
+            Assert.Equal(2, monitor.Runs);
+        }
     }
 
     [Fact]

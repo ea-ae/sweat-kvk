@@ -22,10 +22,11 @@ public class RunMonitor
     int _misses; // of this run, seen in two readings
     int _dashes; // readings in a row in which the panel had none of what a run starts without
     bool _speeds; // the panel shows KPS or TTK at all
-    (double At, int Timer)? _cleared; // when those began, if the run was going on until then
+    (double At, int Timer)? _cleared; // when those began, or the timer went on again after that
     readonly List<double> _starts = new(); // of this run, as measured lately
     double? _ttk; // the last one read
-    bool _assumed; // the start of the run wasn't seen
+    bool _assumed; // the start of the run is a guess, until it was measured
+    bool _joined; // the start was only measured, and never seen
     bool _stood; // the run was paused, so the time since its start is no longer the time it ran
     bool _unseen; // the panel wasn't read for a while, so this may be another run by now
     readonly Dictionary<Trigger, double> _holdsSince = new();
@@ -65,14 +66,15 @@ public class RunMonitor
     {
         var fired = new List<Trigger>();
         Interrupted = Unsure = false;
-        bool ran = now - _advancedAt < FrozenAfter;
         if (!AcceptTimer(reading, now)) return fired;
         // When a run is restarted, the panel has dashes for shots, KPS and TTK until the first shot, for a moment next to an SPM such
         // as 80,053. Shots alone are often just not readable.
         _speeds |= reading.Kps != null || reading.Ttk != null;
         if (reading.Shots == null && _shots != null && _speeds && (_dashes >= 2 || reading.Kps == null && reading.Ttk == null))
         {
-            if (++_dashes == 1) _cleared = ran ? (now, reading.SessionSeconds) : null;
+            // After a run that ended, the timer stands still until the next one starts.
+            if (++_dashes == 1 || now - _advancedAt >= FrozenAfter) _cleared = null;
+            if (now - _advancedAt < FrozenAfter) _cleared ??= (now, reading.SessionSeconds);
             if (_dashes == 2) Interrupt();
             return fired;
         }
@@ -207,6 +209,7 @@ public class RunMonitor
             {
                 bool guess = _cleared != null && SoFar(reading) == null;
                 StartRun(guess ? _cleared!.Value.Timer : reading.SessionSeconds, reading, guess ? _cleared!.Value.At : now);
+                _assumed = !StartSeen;
                 StartSeen |= guess;
                 return;
             }
@@ -264,7 +267,8 @@ public class RunMonitor
             (_misses, _lastMisses) = (reading.Misses ?? 0, null);
             Interrupt();
         }
-        if (known && (_stood || StartSeen && off <= Close || !_assumed && off > MostOff)) return;
+        if (known && off <= Close) _assumed = false;
+        if (known && (_stood || StartSeen && off <= Close || !_assumed && !_joined && off > MostOff)) return;
         if (!known) _stood = false; // pauses before now are left out of the measured time already
         if (!known || off > MostOff)
         {
@@ -272,7 +276,7 @@ public class RunMonitor
             _firedAt.Clear();
         }
         if (!known || off > Close) _runStart = reading.SessionSeconds - (int)Math.Round(Math.Max(0, _advancedAt - start));
-        (RunStartedAt, StartSeen, _assumed) = (start, true, !known || off > MostOff || _assumed && StartSeen);
+        (RunStartedAt, StartSeen, _assumed, _joined) = (start, true, false, _joined || !known || off > MostOff);
     }
 
     void StartRun(int sessionSeconds, Reading reading, double at)
@@ -283,7 +287,7 @@ public class RunMonitor
         _runStart = sessionSeconds - (int)soFar;
         _restartTimer = null;
         _starts.Clear();
-        (_ttk, _assumed, _stood, _unseen) = (null, _unseen, false, false);
+        (_ttk, _assumed, _joined, _stood, _unseen) = (null, _unseen, false, false, false);
         _shots = reading.Shots;
         _kills = reading.Kills;
         (_misses, _lastMisses) = (0, null);
